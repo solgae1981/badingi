@@ -79,6 +79,46 @@ def _detect_shell_info() -> Tuple[str, Optional[str]]:
     return "shell", None
 
 
+def detect_agent_cli() -> Tuple[Optional[str], Optional[str]]:
+    """
+    설치된 AI 에이전트 CLI를 자동 탐색합니다.
+    안티그래비티 CLI(agy)를 최우선으로 찾고, 없으면 공식 제미나이 CLI(gemini)를 찾습니다.
+    반환값: (종류 'agy' 또는 'gemini' 또는 None, 실행 경로 또는 None)
+    """
+    home = os.path.expanduser("~")
+    is_win = platform.system() == "Windows"
+
+    # 1순위: agy (Antigravity CLI)
+    agy_path = shutil.which("agy")
+    if not agy_path:
+        candidates = (
+            [
+                os.path.join(home, ".local", "bin", "agy.exe"),
+                os.path.join(home, ".local", "bin", "agy.cmd"),
+                os.path.join(home, "AppData", "Local", "Programs", "antigravity", "agy.exe"),
+            ]
+            if is_win
+            else [
+                os.path.join(home, ".local", "bin", "agy"),
+                "/opt/homebrew/bin/agy",
+                "/usr/local/bin/agy",
+            ]
+        )
+        for cand in candidates:
+            if os.path.isfile(cand):
+                agy_path = cand
+                break
+    if agy_path:
+        return "agy", agy_path
+
+    # 2순위: gemini (Google Gemini CLI)
+    gemini_path = shutil.which("gemini")
+    if gemini_path:
+        return "gemini", gemini_path
+
+    return None, None
+
+
 def check_environment(workdir: str = "") -> Dict[str, Any]:
     """
     현재 PC의 실행 환경을 읽기 전용으로 빠르게 점검합니다.
@@ -138,44 +178,59 @@ def check_environment(workdir: str = "") -> Dict[str, Any]:
             "detail": "실행 가능한 쉘을 찾지 못했습니다.",
         })
 
-    # 5. 공식 제미나이 CLI
-    gemini_path = shutil.which("gemini")
-    if gemini_path:
+    # 5. AI 에이전트 CLI (agy 우선, gemini 병행 지원)
+    agent_kind, agent_path = detect_agent_cli()
+    if agent_kind == "agy" and agent_path:
         items.append({
-            "name": "제미나이 CLI",
+            "name": "AI 에이전트 CLI",
             "status": "정상",
-            "detail": f"설치됨 ({gemini_path})",
+            "detail": f"안티그래비티 CLI (agy) 감지됨 ({agent_path})",
+        })
+    elif agent_kind == "gemini" and agent_path:
+        items.append({
+            "name": "AI 에이전트 CLI",
+            "status": "정상",
+            "detail": f"제미나이 CLI (gemini) 감지됨 ({agent_path})",
         })
     else:
         items.append({
-            "name": "제미나이 CLI",
+            "name": "AI 에이전트 CLI",
             "status": "미설치",
-            "detail": "gemini 명령어를 찾지 못했습니다. 테스트 모드와 명령어 실행 모드는 바로 사용할 수 있습니다.",
+            "detail": "agy 또는 gemini 명령어를 찾지 못했습니다. 테스트 모드와 명령어 실행 모드는 바로 사용할 수 있습니다.",
         })
 
-    # 6. API 키 환경변수 확인 (값 자체는 노출하지 않음)
+    # 6. API 키 / 로그인 참고 안내 (값 자체는 노출하지 않음)
     has_api_key = bool(
         os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
     )
     if has_api_key:
         items.append({
-            "name": "제미나이 API 키",
+            "name": "인증 및 API 키",
             "status": "정상",
-            "detail": "환경변수에 설정되어 있습니다.",
+            "detail": "API 키 환경변수가 설정되어 있습니다.",
+        })
+    elif agent_kind == "agy":
+        items.append({
+            "name": "인증 및 API 키",
+            "status": "참고",
+            "detail": "안티그래비티 CLI(agy)는 구글 계정 로그인 상태를 자체 보관하므로 별도 환경변수가 없어도 정상 동작합니다.",
         })
     else:
         items.append({
-            "name": "제미나이 API 키",
+            "name": "인증 및 API 키",
             "status": "참고",
-            "detail": "환경변수에서는 보이지 않습니다. 제미나이 CLI에 구글 계정으로 이미 로그인되어 있다면 그대로 동작합니다.",
+            "detail": "환경변수에서는 보이지 않습니다. CLI에 구글 계정으로 이미 로그인되어 있다면 그대로 동작합니다.",
         })
 
     return {
         "os": system_name,
         "os_label": os_label,
         "is_windows": system_name == "Windows",
-        "gemini_available": bool(gemini_path),
-        "gemini_path": gemini_path or "",
+        "agent_available": bool(agent_path),
+        "agent_kind": agent_kind or "",
+        "agent_path": agent_path or "",
+        "gemini_available": bool(agent_path),
+        "gemini_path": agent_path or "",
         "items": items,
     }
 
@@ -215,17 +270,22 @@ _ERROR_RULES: List[Tuple[str, List[str], str, str, List[str]]] = [
     (
         "gemini_not_found",
         [
+            r"'agy'은\(는\) 내부 또는 외부 명령",
+            r"'agy' is not recognized",
+            r"The term 'agy' is not recognized",
+            r"agy: command not found",
             r"'gemini'은\(는\) 내부 또는 외부 명령",
             r"'gemini' is not recognized",
             r"The term 'gemini' is not recognized",
             r"gemini: command not found",
+            r"AI 에이전트 CLI\(agy 또는 gemini\)를 찾지 못했습니다",
             r"제미나이 CLI\(gemini\)를 찾지 못했습니다",
         ],
-        "제미나이 CLI를 찾을 수 없음",
-        "현재 컴퓨터에 공식 제미나이 CLI가 설치되어 있지 않거나, 실행 경로(PATH)에 등록되지 않았습니다.",
+        "AI 에이전트 CLI(agy 또는 gemini)를 찾을 수 없음",
+        "현재 컴퓨터에 안티그래비티 CLI(agy) 또는 제미나이 CLI(gemini)가 설치되어 있지 않거나 실행 경로(PATH)에 등록되지 않았습니다.",
         [
-            "윈도우 노트북이라면 제미나이 CLI가 설치된 계정과 환경 경로(PATH)를 확인해 주세요.",
-            "맥에서 사전 테스트 중이라면 실행 방식을 '테스트 모드' 또는 '명령어 실행'으로 선택해 화면과 스트리밍을 먼저 점검할 수 있습니다.",
+            "파워쉘에서 'where.exe agy' 또는 'where.exe gemini'를 실행해 실제 설치 경로를 확인해 주세요.",
+            "테스트 모드와 명령어 실행 모드는 에이전트 CLI 없이도 바로 사용할 수 있습니다.",
         ],
     ),
     (

@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional
 from .error_buffer import (
     analyze_error_output,
     build_powershell_utf8_script,
+    detect_agent_cli,
     normalize_workdir,
 )
 from .logger import log_exception
@@ -356,13 +357,13 @@ class CommandRunner:
             self._set_status("done", "작업이 완료되었습니다.")
 
     def _run_gemini(self, prompt: str, workdir: str, resume_session: bool) -> None:
-        gemini_path = shutil.which("gemini")
-        if not gemini_path:
-            msg = "제미나이 CLI(gemini)를 찾지 못했습니다."
+        agent_kind, agent_path = detect_agent_cli()
+        if not agent_kind or not agent_path:
+            msg = "AI 에이전트 CLI(agy 또는 gemini)를 찾지 못했습니다."
             self._emit_line("stderr", msg)
             guide = analyze_error_output(msg, 127, "gemini")
             self._set_error_guide(guide)
-            self._set_status("error", "제미나이 CLI를 찾을 수 없습니다. 아래 안내를 확인해 주세요.")
+            self._set_status("error", "AI 에이전트 CLI를 찾을 수 없습니다. 아래 안내를 확인해 주세요.")
             return
 
         env = os.environ.copy()
@@ -373,18 +374,25 @@ class CommandRunner:
         env["TERM"] = "dumb"
         env["CI"] = "1"
 
-        self._set_status("running", "제미나이 CLI에 요청을 전달하고 응답을 기다리는 중입니다.")
+        agent_label = "안티그래비티 CLI(agy)" if agent_kind == "agy" else "제미나이 CLI(gemini)"
+        self._set_status("running", f"{agent_label}에 요청을 전달하고 응답을 기다리는 중입니다.")
 
         if platform.system() == "Windows":
-            # 윈도우에서 .cmd 래퍼로 멀티라인·특수문자 프롬프트를 안전하게 전달하기 위해
+            # 윈도우에서 한글·줄바꿈·특수문자 프롬프트가 깨지지 않도록
             # 환경변수(BADINGI_PROMPT)와 UTF-8 PowerShell 경유 방식을 사용합니다.
             ps_exe = shutil.which("pwsh") or shutil.which("powershell") or "powershell.exe"
             env["BADINGI_PROMPT"] = prompt
-            escaped_exe = gemini_path.replace("'", "''")
-            if resume_session:
-                ps_cmd = f"& '{escaped_exe}' --resume latest -p $env:BADINGI_PROMPT"
+            escaped_exe = agent_path.replace("'", "''")
+            if agent_kind == "agy":
+                if resume_session:
+                    ps_cmd = f"& '{escaped_exe}' -c -p $env:BADINGI_PROMPT"
+                else:
+                    ps_cmd = f"& '{escaped_exe}' -p $env:BADINGI_PROMPT"
             else:
-                ps_cmd = f"& '{escaped_exe}' -p $env:BADINGI_PROMPT"
+                if resume_session:
+                    ps_cmd = f"& '{escaped_exe}' --resume latest -p $env:BADINGI_PROMPT"
+                else:
+                    ps_cmd = f"& '{escaped_exe}' -p $env:BADINGI_PROMPT"
             script = build_powershell_utf8_script(ps_cmd)
             self._execute_subprocess(
                 cmd=[ps_exe, "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "-"],
@@ -394,10 +402,15 @@ class CommandRunner:
                 stdin_text=script,
             )
         else:
-            cmd = [gemini_path]
-            if resume_session:
-                cmd.extend(["--resume", "latest"])
-            cmd.extend(["-p", prompt])
+            cmd = [agent_path]
+            if agent_kind == "agy":
+                if resume_session:
+                    cmd.append("-c")
+                cmd.extend(["-p", prompt])
+            else:
+                if resume_session:
+                    cmd.extend(["--resume", "latest"])
+                cmd.extend(["-p", prompt])
             self._execute_subprocess(
                 cmd=cmd,
                 workdir=workdir,

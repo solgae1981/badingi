@@ -4,7 +4,12 @@
 """
 
 from .config import SettingsStore
-from .error_buffer import analyze_error_output, check_environment, normalize_workdir
+from .error_buffer import (
+    analyze_error_output,
+    check_environment,
+    detect_agent_cli,
+    normalize_workdir,
+)
 from .logger import get_error_logger, log_exception
 from .runner import CommandRunner
 from .text_cleaner import clean_line_for_reader, decode_bytes_safe
@@ -16,6 +21,7 @@ __all__ = [
     "check_environment",
     "clean_line_for_reader",
     "decode_bytes_safe",
+    "detect_agent_cli",
     "get_error_logger",
     "log_exception",
     "normalize_workdir",

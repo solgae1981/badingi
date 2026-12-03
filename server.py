@@ -1,0 +1,431 @@
+# -*- coding: utf-8 -*-
+"""
+바딩이 로컬 웹 서버 (순수 Python 3.9+ 표준 라이브러리 기반).
+외부 패키지 설치 없이 Windows 10과 macOS에서 동일하게 동작합니다.
+- 기본 포트: 5070 (환경변수 BADINGI_PORT로 변경 가능)
+- 실시간 줄 단위 스트리밍: Server-Sent Events (/api/stream)
+- 자동 종료: 브라우저 닫힘(/closing) 후 5초 유예, 작업 실행 중에는 종료 보호
+- 오류 기록: 예외 발생 시 프로젝트 폴더의 error.log에 자동 기록
+"""
+
+from __future__ import annotations
+
+import json
+import mimetypes
+import os
+import platform
+import queue
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+import webbrowser
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any, Dict, Optional
+
+from core import CommandRunner, SettingsStore, check_environment, log_exception
+from core.logger import install_excepthook
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+WEB_DIR = os.path.join(BASE_DIR, "web")
+HOST = "127.0.0.1"
+PORT = int(os.environ.get("BADINGI_PORT", "5070"))
+
+INITIAL_GRACE_SECONDS = 60.0
+CLOSING_DELAY_SECONDS = 5.0
+INACTIVITY_TIMEOUT_SECONDS = 180.0
+
+settings_store = SettingsStore()
+runner = CommandRunner()
+
+_lifecycle_lock = threading.Lock()
+_server_start_time = time.monotonic()
+_last_heartbeat = _server_start_time
+_has_seen_client = False
+_closing_requested_at: Optional[float] = None
+_active_requests = 0
+_disable_auto_shutdown = os.environ.get("BADINGI_NO_AUTO_SHUTDOWN") == "1"
+
+
+def _touch_client() -> None:
+    global _last_heartbeat, _has_seen_client, _closing_requested_at
+    with _lifecycle_lock:
+        _last_heartbeat = time.monotonic()
+        _has_seen_client = True
+        _closing_requested_at = None
+
+
+def _request_closing() -> None:
+    global _closing_requested_at
+    with _lifecycle_lock:
+        _closing_requested_at = time.monotonic()
+
+
+def _monitor_auto_shutdown() -> None:
+    while True:
+        time.sleep(1.0)
+        if _disable_auto_shutdown:
+            continue
+        if runner.is_running():
+            # 긴 작업 처리 중에는 절대 자동 종료하지 않도록 보호
+            continue
+        now = time.monotonic()
+        with _lifecycle_lock:
+            if _active_requests > 0:
+                continue
+            if _closing_requested_at is not None:
+                if now - _closing_requested_at >= CLOSING_DELAY_SECONDS:
+                    os._exit(0)
+                continue
+            if _has_seen_client:
+                if now - _last_heartbeat >= INACTIVITY_TIMEOUT_SECONDS:
+                    os._exit(0)
+            else:
+                if now - _server_start_time >= INITIAL_GRACE_SECONDS:
+                    os._exit(0)
+
+
+def _pick_folder_native(initial_dir: str = "") -> Dict[str, Any]:
+    """OS 네이티브 폴더 선택 대화상자를 열어 절대 경로를 반환합니다."""
+    system_name = platform.system()
+    start_dir = initial_dir if initial_dir and os.path.isdir(initial_dir) else BASE_DIR
+
+    try:
+        if system_name == "Darwin":
+            escaped = start_dir.replace("\\", "\\\\").replace('"', '\\"')
+            script = (
+                f'POSIX path of (choose folder with prompt "바딩이 작업 폴더를 선택해 주세요." '
+                f'default location (POSIX file "{escaped}"))'
+            )
+            res = subprocess.run(
+                ["osascript", "-e", script],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                return {"ok": True, "path": res.stdout.strip().rstrip("/") or "/"}
+            return {"ok": False, "cancelled": True, "message": "폴더 선택이 취소되었습니다."}
+
+        if system_name == "Windows":
+            ps_exe = shutil.which("powershell") or shutil.which("pwsh") or "powershell.exe"
+            escaped = start_dir.replace("'", "''")
+            ps_script = (
+                "Add-Type -AssemblyName System.Windows.Forms\n"
+                "$dlg = New-Object System.Windows.Forms.FolderBrowserDialog\n"
+                "$dlg.Description = '바딩이 작업 폴더를 선택해 주세요.'\n"
+                f"$dlg.SelectedPath = '{escaped}'\n"
+                "$dlg.ShowNewFolderButton = $true\n"
+                "if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {\n"
+                "  [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n"
+                "  Write-Output $dlg.SelectedPath\n"
+                "}\n"
+            )
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            res = subprocess.run(
+                [ps_exe, "-NoProfile", "-STA", "-Command", ps_script],
+                capture_output=True,
+                timeout=120,
+                creationflags=creationflags,
+            )
+            output = res.stdout.decode("utf-8", errors="replace").strip()
+            if res.returncode == 0 and output:
+                return {"ok": True, "path": output}
+            return {"ok": False, "cancelled": True, "message": "폴더 선택이 취소되었습니다."}
+
+        return {
+            "ok": False,
+            "cancelled": False,
+            "message": "이 운영체제에서는 폴더 찾기 창 대신 경로를 직접 입력해 주세요.",
+        }
+    except Exception as exc:
+        log_exception("폴더 선택 창 호출 오류", exc)
+        return {
+            "ok": False,
+            "cancelled": False,
+            "message": "폴더 선택 창을 열지 못했습니다. 작업 폴더 경로를 직접 입력해 주세요.",
+        }
+
+
+class BadingiRequestHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format: str, *args: Any) -> None:
+        # 콘솔 출력 최소화 (오류만 error.log에 기록)
+        if os.environ.get("BADINGI_DEBUG") == "1":
+            super().log_message(format, *args)
+
+    def _send_json(self, payload: Dict[str, Any], status: int = HTTPStatus.OK) -> None:
+        raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _read_json_body(self) -> Dict[str, Any]:
+        length_str = self.headers.get("Content-Length", "0")
+        try:
+            length = int(length_str)
+        except ValueError:
+            length = 0
+        if length <= 0:
+            return {}
+        raw = self.rfile.read(min(length, 2 * 1024 * 1024))
+        if not raw:
+            return {}
+        try:
+            data = json.loads(raw.decode("utf-8"))
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+    def _serve_static(self, rel_path: str) -> None:
+        safe_path = os.path.normpath(rel_path).lstrip(os.sep)
+        if safe_path.startswith(".."):
+            self.send_error(HTTPStatus.FORBIDDEN)
+            return
+        full_path = os.path.join(WEB_DIR, safe_path)
+        if not os.path.isfile(full_path):
+            self.send_error(HTTPStatus.NOT_FOUND)
+            return
+        mime, _ = mimetypes.guess_type(full_path)
+        if not mime:
+            mime = "application/octet-stream"
+        if mime.startswith("text/") or mime in ("application/javascript", "application/json"):
+            mime = f"{mime}; charset=utf-8"
+        with open(full_path, "rb") as fh:
+            data = fh.read()
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _handle_sse_stream(self) -> None:
+        _touch_client()
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "keep-alive")
+        self.end_headers()
+
+        q = runner.subscribe()
+        try:
+            # 최초 연결 확인 이벤트 전송
+            init_payload = json.dumps({"type": "connected"}, ensure_ascii=False)
+            self.wfile.write(f"data: {init_payload}\n\n".encode("utf-8"))
+            self.wfile.flush()
+
+            while True:
+                try:
+                    event = q.get(timeout=15.0)
+                    data_str = json.dumps(event, ensure_ascii=False)
+                    self.wfile.write(f"data: {data_str}\n\n".encode("utf-8"))
+                    self.wfile.flush()
+                except queue.Empty:
+                    # 연결 유지용 주석 패킷
+                    self.wfile.write(b": keep-alive\n\n")
+                    self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            pass
+        finally:
+            runner.unsubscribe(q)
+
+    def do_GET(self) -> None:
+        global _active_requests
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+
+        if path == "/api/stream":
+            self._handle_sse_stream()
+            return
+
+        with _lifecycle_lock:
+            _active_requests += 1
+        try:
+            if path == "/health":
+                self._send_json({"ok": True, "service": "badingi", "port": PORT})
+                return
+
+            if path == "/":
+                _touch_client()
+                self._serve_static("index.html")
+                return
+
+            if path.startswith("/static/"):
+                _touch_client()
+                self._serve_static(path[len("/static/"):])
+                return
+
+            if path == "/api/state":
+                _touch_client()
+                cfg = settings_store.load()
+                env_info = check_environment(cfg.get("workdir", BASE_DIR))
+                snapshot = runner.get_snapshot()
+                self._send_json({
+                    "ok": True,
+                    "settings": cfg,
+                    "env": env_info,
+                    "runner": snapshot,
+                })
+                return
+
+            if path == "/api/env-check":
+                _touch_client()
+                qs = urllib.parse.parse_qs(parsed.query)
+                workdir = qs.get("workdir", [settings_store.load().get("workdir", BASE_DIR)])[0]
+                self._send_json({
+                    "ok": True,
+                    "env": check_environment(workdir),
+                })
+                return
+
+            self.send_error(HTTPStatus.NOT_FOUND)
+        except Exception as exc:
+            log_exception(f"GET {path} 처리 오류", exc)
+            self._send_json({"ok": False, "error": "요청 처리 중 내부 오류가 발생했습니다."}, 500)
+        finally:
+            with _lifecycle_lock:
+                _active_requests = max(0, _active_requests - 1)
+
+    def do_POST(self) -> None:
+        global _active_requests
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+
+        with _lifecycle_lock:
+            _active_requests += 1
+        try:
+            if path == "/heartbeat":
+                _touch_client()
+                self._send_json({"ok": True})
+                return
+
+            if path == "/closing":
+                _request_closing()
+                self._send_json({"ok": True})
+                return
+
+            if path == "/shutdown":
+                self._send_json({"ok": True, "message": "바딩이 프로그램을 종료합니다."})
+                if runner.is_running():
+                    runner.stop()
+                threading.Timer(0.3, lambda: os._exit(0)).start()
+                return
+
+            _touch_client()
+            body = self._read_json_body()
+
+            if path == "/api/settings":
+                saved = settings_store.save(body)
+                self._send_json({"ok": True, "settings": saved})
+                return
+
+            if path == "/api/pick-folder":
+                initial_dir = str(body.get("workdir") or settings_store.load().get("workdir") or BASE_DIR)
+                result = _pick_folder_native(initial_dir)
+                if result.get("ok") and result.get("path"):
+                    settings_store.save({"workdir": result["path"]})
+                self._send_json(result)
+                return
+
+            if path == "/api/run":
+                mode = str(body.get("mode") or "gemini")
+                prompt = str(body.get("prompt") or "")
+                workdir = str(body.get("workdir") or settings_store.load().get("workdir") or BASE_DIR)
+                resume_session = bool(body.get("resume_session", False))
+                settings_store.save({
+                    "workdir": workdir,
+                    "mode": mode,
+                    "resume_session": resume_session,
+                })
+                result = runner.start(
+                    mode=mode,
+                    prompt=prompt,
+                    workdir=workdir,
+                    resume_session=resume_session,
+                )
+                status = HTTPStatus.OK if result.get("ok") else HTTPStatus.BAD_REQUEST
+                self._send_json(result, status=status)
+                return
+
+            if path == "/api/stop":
+                result = runner.stop()
+                self._send_json(result)
+                return
+
+            if path == "/api/clear-log":
+                runner.clear_logs()
+                self._send_json({"ok": True})
+                return
+
+            self.send_error(HTTPStatus.NOT_FOUND)
+        except Exception as exc:
+            log_exception(f"POST {path} 처리 오류", exc)
+            self._send_json({"ok": False, "error": "요청 처리 중 내부 오류가 발생했습니다."}, 500)
+        finally:
+            with _lifecycle_lock:
+                _active_requests = max(0, _active_requests - 1)
+
+
+def _is_already_running() -> bool:
+    import urllib.request
+
+    url = f"http://{HOST}:{PORT}/health"
+    try:
+        with urllib.request.urlopen(url, timeout=1.0) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+
+class BadingiHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)):
+            return
+        log_exception(f"HTTP 요청 처리 예외 ({client_address})", exc)
+
+
+def main() -> None:
+    install_excepthook()
+    open_browser = "--open" in sys.argv or os.environ.get("BADINGI_OPEN_BROWSER") == "1"
+    url = f"http://{HOST}:{PORT}/"
+
+    if _is_already_running():
+        if open_browser:
+            webbrowser.open(url)
+        return
+
+    monitor_thread = threading.Thread(target=_monitor_auto_shutdown, daemon=True)
+    monitor_thread.start()
+
+    try:
+        server = BadingiHTTPServer((HOST, PORT), BadingiRequestHandler)
+    except OSError as exc:
+        log_exception(f"포트 {PORT} 바인딩 실패", exc)
+        if _is_already_running() and open_browser:
+            webbrowser.open(url)
+        sys.exit(1)
+
+    if open_browser:
+        threading.Timer(0.4, lambda: webbrowser.open(url)).start()
+
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

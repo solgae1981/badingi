@@ -1,0 +1,14 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+
+# Runtime & local state
+error.log
+badingi_settings.json
+backup/
+
+# macOS specific files (excluded when syncing to Windows)
+.DS_Store
+바딩이.app/

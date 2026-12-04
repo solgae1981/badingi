@@ -87,6 +87,31 @@ h1 {
   border-color: var(--error-border);
 }
 
+.panel-interaction {
+  background: #fffbeb;
+  border: 2px solid #d97706;
+}
+
+.interaction-summary {
+  margin: 0 0 10px;
+  font-weight: 600;
+}
+
+.interaction-detail {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  background: #ffffff;
+  border: 1px solid #e5c687;
+  border-radius: 8px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.88rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
 .panel-header,
 .log-header {
   display: flex;
@@ -109,10 +134,24 @@ h1 {
   margin-bottom: 0;
 }
 
+.panel-footer {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 12px;
+}
+
 .field-row {
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+.recent-row {
+  margin-top: 10px;
+}
+
+.select-full {
+  width: 100%;
 }
 
 .field-label {
@@ -172,7 +211,35 @@ h1 {
 }
 
 .option-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
   margin: 6px 0 12px;
+}
+
+.option-select-wrap {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.option-label {
+  font-weight: 600;
+  font-size: 0.94rem;
+  cursor: pointer;
+}
+
+.select-input {
+  min-height: 36px;
+  padding: 6px 10px;
+  font-family: inherit;
+  font-size: 0.94rem;
+  color: var(--text);
+  background: #ffffff;
+  border: 1.5px solid #9aa6b8;
+  border-radius: 8px;
 }
 
 .option-item {
@@ -315,6 +382,10 @@ h1 {
   color: #166534;
 }
 
+.status-text.is-waiting {
+  color: #92400e;
+}
+
 .error-cause {
   margin: 0 0 8px;
   font-weight: 600;
@@ -331,7 +402,9 @@ h1 {
 
 button:focus-visible,
 input:focus-visible,
-textarea:focus-visible {
+select:focus-visible,
+textarea:focus-visible,
+[tabindex="-1"]:focus {
   outline: 3px solid var(--focus);
   outline-offset: 2px;
 }

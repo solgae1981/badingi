@@ -3,6 +3,7 @@
 바딩이 코어 패키지 (화면(UI)과 완전히 분리된 실행·스트리밍·오류 완충 엔진)
 """
 
+from .acp_client import AcpError, AcpSessionManager
 from .config import SettingsStore
 from .error_buffer import (
     analyze_error_output,
@@ -15,6 +16,8 @@ from .runner import CommandRunner
 from .text_cleaner import clean_line_for_reader, decode_bytes_safe
 
 __all__ = [
+    "AcpError",
+    "AcpSessionManager",
     "CommandRunner",
     "SettingsStore",
     "analyze_error_output",

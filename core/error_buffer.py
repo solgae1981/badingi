@@ -238,6 +238,22 @@ def check_environment(workdir: str = "") -> Dict[str, Any]:
 # 오류 패턴 규칙 목록: (규칙 ID, 정규식 목록, 제목, 쉬운 원인 설명, 해결 방법 목록)
 _ERROR_RULES: List[Tuple[str, List[str], str, str, List[str]]] = [
     (
+        "agent_headless_permission_denied",
+        [
+            r"headless mode cannot prompt for",
+            r"so it was auto-denied",
+            r"jetski: no output produced",
+            r"--dangerously-skip-permissions",
+            r"permissions\.allow in settings\.json",
+        ],
+        "에이전트 도구 권한 자동 거부 (비대화형 모드)",
+        "현재 비대화형 실행 모드에서는 높은 수준의 파일 생성이나 명령 실행 권한을 화면에서 직접 물어볼 수 없어 자동으로 거부되었습니다.",
+        [
+            "화면의 '권한 수준'을 '전면개방'으로 선택한 뒤 다시 실행하면 파일 생성과 명령 실행까지 막힘없이 진행됩니다.",
+            "'부분개방'이나 '기본' 단계에서 특정 도구만 선택 허용하려면 사용자 폴더의 .gemini/antigravity-cli/settings.json 파일에 permissions.allow 규칙을 추가할 수 있습니다.",
+        ],
+    ),
+    (
         "execution_policy",
         [
             r"PSSecurityException",

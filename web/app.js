@@ -2,40 +2,50 @@
   "use strict";
 
   const MODE_HELP = {
-    gemini: "작업 폴더에서 안티그래비티(agy) 또는 제미나이 CLI에게 자연어로 요청합니다.",
+    gemini: "작업 폴더에서 안티그래비티(agy) 양방향 대화 채널(또는 제미나이 CLI)로 요청하고, 실시간 진행과 권한 승인을 주고받습니다.",
     shell: "윈도우 파워쉘(맥 테스트 시 터미널 쉘)에서 명령어를 직접 실행합니다. 한글 UTF-8 출력과 실행 정책 우회가 자동 적용됩니다.",
-    demo: "외부 도구 없이 실시간 줄 단위 출력, 중단, 윈도우 오류 완충을 체험합니다. 키워드: 정책, 인코딩, 경로, 긴작업",
+    demo: "외부 도구 없이 실시간 줄 단위 출력, 중단, 오류 완충, 권한 승인 화면을 체험합니다. 키워드: 정책, 인코딩, 경로, 긴작업, 승인",
   };
 
   const MODE_PLACEHOLDER = {
     gemini: "예: 현재 폴더에 간단한 파이썬 구구단 프로그램을 만들어 줘 (Ctrl+Enter 또는 Cmd+Enter로 실행)",
     shell: "예: python --version 또는 Get-ChildItem (Ctrl+Enter 또는 Cmd+Enter로 실행)",
-    demo: "아무 문장이나 '정책', '인코딩', '경로', '긴작업'을 입력해 보세요.",
+    demo: "아무 문장이나 '정책', '인코딩', '경로', '긴작업', '승인'을 입력해 보세요.",
   };
 
   const els = {
     btnEnvCheck: document.getElementById("btn-env-check"),
     btnEnvClose: document.getElementById("btn-env-close"),
     envPanel: document.getElementById("env-panel"),
+    envPanelTitle: document.getElementById("env-panel-title"),
     envList: document.getElementById("env-list"),
     btnShutdown: document.getElementById("btn-shutdown"),
     inputWorkdir: document.getElementById("input-workdir"),
     btnPickFolder: document.getElementById("btn-pick-folder"),
+    recentWorkdirRow: document.getElementById("recent-workdir-row"),
+    selectRecentWorkdir: document.getElementById("select-recent-workdir"),
     modeGemini: document.getElementById("mode-gemini"),
     modeShell: document.getElementById("mode-shell"),
     modeDemo: document.getElementById("mode-demo"),
     modeHelp: document.getElementById("mode-help"),
     geminiOptions: document.getElementById("gemini-options"),
     chkResume: document.getElementById("chk-resume"),
+    selectPermissionMode: document.getElementById("select-permission-mode"),
     inputPrompt: document.getElementById("input-prompt"),
     btnRun: document.getElementById("btn-run"),
     btnStop: document.getElementById("btn-stop"),
     statusMessage: document.getElementById("status-message"),
+    interactionPanel: document.getElementById("interaction-panel"),
+    interactionTitle: document.getElementById("interaction-title"),
+    interactionSummary: document.getElementById("interaction-summary"),
+    interactionDetail: document.getElementById("interaction-detail"),
+    interactionActions: document.getElementById("interaction-actions"),
     errorGuidePanel: document.getElementById("error-guide-panel"),
     errorGuideTitle: document.getElementById("error-guide-title"),
     errorGuideCause: document.getElementById("error-guide-cause"),
     errorGuideSolutions: document.getElementById("error-guide-solutions"),
     chkAnnounce: document.getElementById("chk-announce"),
+    chkSound: document.getElementById("chk-sound"),
     btnCopyLog: document.getElementById("btn-copy-log"),
     btnClearLog: document.getElementById("btn-clear-log"),
     logOutput: document.getElementById("log-output"),
@@ -43,10 +53,116 @@
   };
 
   let eventSource = null;
+  let heartbeatTimer = null;
+  let audioCtx = null;
   let isRunning = false;
+  let lastRunnerState = "idle";
+  let isShuttingDown = false;
   let announceBuffer = [];
   let announceTimer = null;
   let closingSent = false;
+
+  // 저작권 없는 순수 Web Audio API 합성 상태 효과음
+  function getAudioContext() {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return null;
+    if (!audioCtx) {
+      audioCtx = new AudioCtx();
+    }
+    if (audioCtx.state === "suspended") {
+      audioCtx.resume().catch(() => {});
+    }
+    return audioCtx;
+  }
+
+  function playToneSequence(notes) {
+    if (!els.chkSound || !els.chkSound.checked) return;
+    try {
+      const ctx = getAudioContext();
+      if (!ctx) return;
+      let startAt = ctx.currentTime + 0.01;
+      for (const note of notes) {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = note.type || "sine";
+        osc.frequency.setValueAtTime(note.freq, startAt);
+
+        const vol = note.gain || 0.11;
+        const dur = note.duration || 0.09;
+        gain.gain.setValueAtTime(0.0001, startAt);
+        gain.gain.exponentialRampToValueAtTime(vol, startAt + 0.012);
+        gain.gain.exponentialRampToValueAtTime(0.0001, startAt + dur);
+
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(startAt);
+        osc.stop(startAt + dur + 0.015);
+        startAt += dur + (note.gap || 0.025);
+      }
+    } catch (_err) {
+      // 오디오 장치가 없거나 브라우저 정책으로 재생 불가한 경우 조용히 무시
+    }
+  }
+
+  function playStatusSound(kind) {
+    if (kind === "start") {
+      playToneSequence([
+        { freq: 523.25, duration: 0.065, gain: 0.09, type: "sine" },
+        { freq: 659.25, duration: 0.085, gain: 0.10, type: "sine" },
+      ]);
+    } else if (kind === "done") {
+      playToneSequence([
+        { freq: 523.25, duration: 0.07, gain: 0.10, type: "sine" },
+        { freq: 659.25, duration: 0.07, gain: 0.10, type: "sine" },
+        { freq: 783.99, duration: 0.13, gain: 0.11, type: "sine" },
+      ]);
+    } else if (kind === "stopped") {
+      playToneSequence([
+        { freq: 493.88, duration: 0.085, gain: 0.10, type: "triangle" },
+        { freq: 392.00, duration: 0.11, gain: 0.10, type: "triangle" },
+      ]);
+    } else if (kind === "error") {
+      playToneSequence([
+        { freq: 311.13, duration: 0.11, gain: 0.12, type: "triangle", gap: 0.04 },
+        { freq: 233.08, duration: 0.15, gain: 0.12, type: "triangle" },
+      ]);
+    } else if (kind === "attention") {
+      playToneSequence([
+        { freq: 587.33, duration: 0.09, gain: 0.11, type: "sine", gap: 0.04 },
+        { freq: 880.0, duration: 0.14, gain: 0.11, type: "sine" },
+      ]);
+    } else if (kind === "toggle") {
+      playToneSequence([
+        { freq: 659.25, duration: 0.07, gain: 0.09, type: "sine" },
+      ]);
+    }
+  }
+
+  function normalizePermissionValue(raw) {
+    if (raw === "default" || raw === "plan") return "default";
+    if (raw === "auto_all") return "auto_all";
+    return "auto";
+  }
+
+  function renderRecentWorkdirs(list, currentWorkdir) {
+    if (!els.recentWorkdirRow || !els.selectRecentWorkdir) return;
+    const dirs = Array.isArray(list) ? list.filter((d) => typeof d === "string" && d.trim()) : [];
+    els.selectRecentWorkdir.innerHTML = "";
+    if (dirs.length === 0) {
+      els.recentWorkdirRow.hidden = true;
+      return;
+    }
+    for (const dir of dirs) {
+      const opt = document.createElement("option");
+      opt.value = dir;
+      opt.textContent = dir;
+      els.selectRecentWorkdir.appendChild(opt);
+    }
+    if (currentWorkdir && dirs.includes(currentWorkdir)) {
+      els.selectRecentWorkdir.value = currentWorkdir;
+    }
+    els.recentWorkdirRow.hidden = false;
+  }
 
   function getSelectedMode() {
     if (els.modeShell.checked) return "shell";
@@ -65,11 +181,13 @@
   }
 
   function updateStatus(state, message) {
-    isRunning = state === "running";
+    isRunning = state === "running" || state === "waiting_input";
     els.statusMessage.textContent = message || "대기 중입니다.";
-    els.statusMessage.classList.remove("is-running", "is-error", "is-done");
+    els.statusMessage.classList.remove("is-running", "is-error", "is-done", "is-waiting");
     if (state === "running") {
       els.statusMessage.classList.add("is-running");
+    } else if (state === "waiting_input") {
+      els.statusMessage.classList.add("is-waiting");
     } else if (state === "error") {
       els.statusMessage.classList.add("is-error");
     } else if (state === "done") {
@@ -77,6 +195,76 @@
     }
     els.btnRun.disabled = isRunning;
     els.btnStop.disabled = !isRunning;
+  }
+
+  async function handleInteractionChoice(requestId, optionId, cancel) {
+    if (!els.interactionActions) return;
+    els.interactionActions.querySelectorAll("button").forEach((btn) => {
+      btn.disabled = true;
+    });
+    const { ok, data } = await apiJson("/api/interact", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        request_id: requestId,
+        option_id: optionId || "",
+        cancel: Boolean(cancel),
+      }),
+    });
+    if (!ok || !data.ok) {
+      updateStatus("error", (data && data.error) || "선택을 전달하지 못했습니다.");
+      return;
+    }
+    renderInteraction(null, false);
+  }
+
+  function renderInteraction(interaction, shouldFocus) {
+    if (!els.interactionPanel) return;
+    if (!interaction) {
+      els.interactionPanel.hidden = true;
+      els.interactionTitle.textContent = "권한 승인 요청";
+      els.interactionSummary.textContent = "";
+      els.interactionDetail.textContent = "";
+      els.interactionDetail.hidden = true;
+      els.interactionActions.innerHTML = "";
+      return;
+    }
+    els.interactionTitle.textContent = interaction.title || "권한 승인 요청";
+    els.interactionSummary.textContent = interaction.summary || "";
+    const detailText = (interaction.detail || "").trim();
+    if (detailText) {
+      els.interactionDetail.textContent = detailText;
+      els.interactionDetail.hidden = false;
+    } else {
+      els.interactionDetail.textContent = "";
+      els.interactionDetail.hidden = true;
+    }
+
+    els.interactionActions.innerHTML = "";
+    const options = Array.isArray(interaction.options) ? interaction.options : [];
+    const reqId = interaction.request_id || "";
+    for (const opt of options) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      const kind = String(opt.kind || "").toLowerCase();
+      if (kind.includes("allow")) {
+        btn.className = "btn btn-primary";
+      } else if (kind.includes("reject")) {
+        btn.className = "btn btn-danger";
+      } else {
+        btn.className = "btn btn-secondary";
+      }
+      btn.textContent = opt.label || opt.raw_name || opt.option_id || "선택";
+      btn.addEventListener("click", () => {
+        handleInteractionChoice(reqId, opt.option_id || "", false);
+      });
+      els.interactionActions.appendChild(btn);
+    }
+
+    els.interactionPanel.hidden = false;
+    if (shouldFocus && els.interactionTitle) {
+      els.interactionTitle.focus();
+    }
   }
 
   function renderErrorGuide(guide) {
@@ -165,11 +353,14 @@
 
   async function saveSettings(partial) {
     try {
-      await apiJson("/api/settings", {
+      const { ok, data } = await apiJson("/api/settings", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(partial),
       });
+      if (ok && data && data.settings && Array.isArray(data.settings.recent_workdirs)) {
+        renderRecentWorkdirs(data.settings.recent_workdirs, data.settings.workdir);
+      }
     } catch (_err) {
       // 설정 저장 실패 시 화면 흐름은 유지
     }
@@ -187,8 +378,15 @@
       const snap = data.runner || {};
 
       els.inputWorkdir.value = cfg.workdir || "";
+      renderRecentWorkdirs(cfg.recent_workdirs, cfg.workdir);
       els.chkResume.checked = Boolean(cfg.resume_session);
+      if (els.selectPermissionMode) {
+        els.selectPermissionMode.value = normalizePermissionValue(cfg.permission_mode);
+      }
       els.chkAnnounce.checked = cfg.announce_lines !== false;
+      if (els.chkSound) {
+        els.chkSound.checked = cfg.sound_enabled !== false;
+      }
 
       // 제미나이 CLI가 없는 환경(예: 맥 초기 테스트)이고 저장된 모드가 기본값일 때 안내 유지
       setSelectedMode(cfg.mode || (env.gemini_available ? "gemini" : "demo"));
@@ -199,7 +397,9 @@
         appendLogEntry(entry, false);
       }
       renderErrorGuide(snap.error_guide || null);
-      updateStatus(snap.state || "idle", snap.status_message || "대기 중입니다.");
+      renderInteraction(snap.pending_interaction || null, false);
+      lastRunnerState = snap.state || "idle";
+      updateStatus(lastRunnerState, snap.status_message || "대기 중입니다.");
     } catch (_err) {
       updateStatus("error", "로컬 서버에 연결하지 못했습니다.");
     }
@@ -216,13 +416,31 @@
         if (msg.type === "line") {
           appendLogEntry(msg, true);
         } else if (msg.type === "status") {
-          updateStatus(msg.state, msg.status_message);
+          const nextState = msg.state || "idle";
+          const prevState = lastRunnerState;
+          lastRunnerState = nextState;
+          updateStatus(nextState, msg.status_message);
+          if (nextState === "running" && prevState !== "running" && prevState !== "waiting_input") {
+            playStatusSound("start");
+          } else if (nextState === "waiting_input" && prevState !== "waiting_input") {
+            playStatusSound("attention");
+          } else if (nextState === "done" && (prevState === "running" || prevState === "waiting_input")) {
+            playStatusSound("done");
+          } else if (nextState === "stopped" && prevState !== "stopped") {
+            playStatusSound("stopped");
+          } else if (nextState === "error" && prevState !== "error") {
+            playStatusSound("error");
+          }
+        } else if (msg.type === "interaction") {
+          renderInteraction(msg.interaction || null, Boolean(msg.interaction));
         } else if (msg.type === "error_guide") {
           renderErrorGuide(msg.error_guide);
         } else if (msg.type === "cleared") {
           els.logOutput.value = "";
           renderErrorGuide(null);
           updateStatus(msg.state || "idle", msg.status_message || "로그를 비웠습니다.");
+        } else if (msg.type === "shutdown") {
+          enterShutdownState(msg.message);
         }
       } catch (_err) {
         // 잘못된 이벤트 무시
@@ -234,11 +452,15 @@
   }
 
   async function handleRun() {
-    if (isRunning) return;
+    if (isRunning || isShuttingDown) return;
+    if (els.chkSound && els.chkSound.checked) {
+      getAudioContext();
+    }
     const prompt = els.inputPrompt.value.trim();
     const workdir = els.inputWorkdir.value.trim();
     const mode = getSelectedMode();
     const resumeSession = Boolean(els.chkResume.checked);
+    const permissionMode = (els.selectPermissionMode && els.selectPermissionMode.value) || "auto";
 
     if (!prompt) {
       updateStatus("error", "요청 내용이나 실행할 명령어를 입력해 주세요.");
@@ -254,20 +476,28 @@
         prompt,
         workdir,
         resume_session: resumeSession,
+        permission_mode: permissionMode,
       }),
     });
 
     if (!ok || !data.ok) {
       updateStatus("error", data.error || "작업을 시작하지 못했습니다.");
+      playStatusSound("error");
       return;
     }
     if (data.workdir) {
       els.inputWorkdir.value = data.workdir;
     }
+    if (Array.isArray(data.recent_workdirs)) {
+      renderRecentWorkdirs(data.recent_workdirs, data.workdir || els.inputWorkdir.value.trim());
+    }
   }
 
   async function handleStop() {
     if (!isRunning) return;
+    if (els.chkSound && els.chkSound.checked) {
+      getAudioContext();
+    }
     await apiJson("/api/stop", { method: "POST" });
   }
 
@@ -280,6 +510,9 @@
     });
     if (ok && data.ok && data.path) {
       els.inputWorkdir.value = data.path;
+      if (Array.isArray(data.recent_workdirs)) {
+        renderRecentWorkdirs(data.recent_workdirs, data.path);
+      }
       updateStatus("done", `작업 폴더를 변경했습니다: ${data.path}`);
     } else if (data && data.cancelled) {
       updateStatus("idle", "폴더 선택을 취소했습니다.");
@@ -289,11 +522,15 @@
   }
 
   async function handleEnvCheck() {
+    if (isShuttingDown) return;
     const workdir = encodeURIComponent(els.inputWorkdir.value.trim());
     const { ok, data } = await apiJson(`/api/env-check?workdir=${workdir}`);
     if (ok && data.ok) {
       renderEnvItems(data.env);
-      updateStatus("done", "환경 점검 결과를 표시했습니다.");
+      updateStatus("done", "환경 점검 결과를 표시했습니다. 아래 항목을 확인한 뒤 환경 점검 닫기 버튼을 눌러 주세요.");
+      if (els.envPanelTitle) {
+        els.envPanelTitle.focus();
+      }
     } else {
       updateStatus("error", "환경 점검을 실행하지 못했습니다.");
     }
@@ -320,17 +557,61 @@
     }
   }
 
-  async function handleShutdown() {
+  function enterShutdownState(message) {
+    if (isShuttingDown) return;
+    isShuttingDown = true;
     closingSent = true;
-    updateStatus("idle", "바딩이 프로그램을 종료합니다. 창을 닫아 주세요.");
+    if (heartbeatTimer) {
+      window.clearInterval(heartbeatTimer);
+      heartbeatTimer = null;
+    }
+    if (eventSource) {
+      eventSource.close();
+      eventSource = null;
+    }
+    const finalMsg =
+      message ||
+      "바딩이 로컬 서버가 안전하게 종료되었습니다. 다른 프로그램은 그대로 유지되며, 이 브라우저 탭(Ctrl+W)만 닫아 주세요.";
+    renderInteraction(null, false);
+    updateStatus("idle", finalMsg);
+    announceOnce(finalMsg);
+    const controlsToDisable = [
+      els.btnRun,
+      els.btnStop,
+      els.btnEnvCheck,
+      els.btnPickFolder,
+      els.btnShutdown,
+      els.btnClearLog,
+      els.inputWorkdir,
+      els.selectRecentWorkdir,
+      els.inputPrompt,
+      els.selectPermissionMode,
+      els.chkResume,
+      els.chkSound,
+      els.modeGemini,
+      els.modeShell,
+      els.modeDemo,
+    ];
+    for (const ctrl of controlsToDisable) {
+      if (ctrl) ctrl.disabled = true;
+    }
+  }
+
+  async function handleShutdown() {
+    if (isShuttingDown) return;
+    closingSent = true;
+    let msg =
+      "바딩이 로컬 서버가 안전하게 종료되었습니다. 다른 프로그램은 그대로 유지되며, 이 브라우저 탭(Ctrl+W)만 닫아 주세요.";
     try {
-      await apiJson("/shutdown", { method: "POST" });
+      const { data } = await apiJson("/shutdown", { method: "POST" });
+      if (data && data.message) {
+        msg = data.message;
+      }
     } catch (_err) {
       // 이미 종료됨
     }
-    window.setTimeout(() => {
-      window.close();
-    }, 300);
+    // 브라우저 창을 강제로 window.close() 하지 않고 서버만 안전하게 종료합니다.
+    enterShutdownState(msg);
   }
 
   function setupClickDelegation() {
@@ -373,13 +654,39 @@
       saveSettings({ resume_session: Boolean(els.chkResume.checked) });
     });
 
+    if (els.selectPermissionMode) {
+      els.selectPermissionMode.addEventListener("change", () => {
+        saveSettings({ permission_mode: els.selectPermissionMode.value });
+      });
+    }
+
     els.chkAnnounce.addEventListener("change", () => {
       saveSettings({ announce_lines: Boolean(els.chkAnnounce.checked) });
     });
 
+    if (els.chkSound) {
+      els.chkSound.addEventListener("change", () => {
+        const enabled = Boolean(els.chkSound.checked);
+        saveSettings({ sound_enabled: enabled });
+        if (enabled) {
+          playStatusSound("toggle");
+        }
+      });
+    }
+
     els.inputWorkdir.addEventListener("change", () => {
       saveSettings({ workdir: els.inputWorkdir.value.trim() });
     });
+
+    if (els.selectRecentWorkdir) {
+      els.selectRecentWorkdir.addEventListener("change", () => {
+        const chosen = els.selectRecentWorkdir.value;
+        if (!chosen) return;
+        els.inputWorkdir.value = chosen;
+        saveSettings({ workdir: chosen });
+        updateStatus("done", `최근 작업 폴더로 전환했습니다: ${chosen}`);
+      });
+    }
 
     els.inputPrompt.addEventListener("keydown", (ev) => {
       if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
@@ -401,8 +708,8 @@
     els.btnShutdown.addEventListener("click", handleShutdown);
 
     // 생존 신호(heartbeat) 전송 (20초 주기)
-    window.setInterval(() => {
-      if (closingSent) return;
+    heartbeatTimer = window.setInterval(() => {
+      if (closingSent || isShuttingDown) return;
       fetch("/heartbeat", { method: "POST" }).catch(() => {});
     }, 20000);
 

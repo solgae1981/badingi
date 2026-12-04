@@ -48,6 +48,36 @@ _has_seen_client = False
 _closing_requested_at: Optional[float] = None
 _active_requests = 0
 _disable_auto_shutdown = os.environ.get("BADINGI_NO_AUTO_SHUTDOWN") == "1"
+_server_instance: Optional["BadingiHTTPServer"] = None
+_shutdown_started = False
+
+
+def _graceful_shutdown(delay: float = 0.25) -> None:
+    """로컬 웹 서버만 안전하게 종료합니다. 외부 프로그램 창에는 관여하지 않습니다."""
+    global _shutdown_started
+    with _lifecycle_lock:
+        if _shutdown_started:
+            return
+        _shutdown_started = True
+        srv = _server_instance
+
+    runner.shutdown()
+    runner.broadcast_shutdown()
+
+    def _do_shutdown() -> None:
+        if delay > 0:
+            time.sleep(delay)
+        fallback = threading.Timer(2.0, lambda: os._exit(0))
+        fallback.daemon = True
+        fallback.start()
+        if srv is not None:
+            try:
+                srv.shutdown()
+                srv.server_close()
+            except Exception as exc:
+                log_exception("서버 정상 종료 처리 오류", exc)
+
+    threading.Thread(target=_do_shutdown, daemon=True).start()
 
 
 def _touch_client() -> None:
@@ -73,19 +103,26 @@ def _monitor_auto_shutdown() -> None:
             # 긴 작업 처리 중에는 절대 자동 종료하지 않도록 보호
             continue
         now = time.monotonic()
+        should_exit = False
         with _lifecycle_lock:
+            if _shutdown_started:
+                return
             if _active_requests > 0:
                 continue
             if _closing_requested_at is not None:
                 if now - _closing_requested_at >= CLOSING_DELAY_SECONDS:
-                    os._exit(0)
-                continue
-            if _has_seen_client:
+                    should_exit = True
+                else:
+                    continue
+            elif _has_seen_client:
                 if now - _last_heartbeat >= INACTIVITY_TIMEOUT_SECONDS:
-                    os._exit(0)
+                    should_exit = True
             else:
                 if now - _server_start_time >= INITIAL_GRACE_SECONDS:
-                    os._exit(0)
+                    should_exit = True
+        if should_exit:
+            _graceful_shutdown(delay=0.0)
+            return
 
 
 def _pick_folder_native(initial_dir: str = "") -> Dict[str, Any]:
@@ -228,6 +265,8 @@ class BadingiRequestHandler(BaseHTTPRequestHandler):
                     data_str = json.dumps(event, ensure_ascii=False)
                     self.wfile.write(f"data: {data_str}\n\n".encode("utf-8"))
                     self.wfile.flush()
+                    if event.get("type") == "shutdown":
+                        break
                 except queue.Empty:
                     # 연결 유지용 주석 패킷
                     self.wfile.write(b": keep-alive\n\n")
@@ -313,10 +352,11 @@ class BadingiRequestHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/shutdown":
-                self._send_json({"ok": True, "message": "바딩이 프로그램을 종료합니다."})
-                if runner.is_running():
-                    runner.stop()
-                threading.Timer(0.3, lambda: os._exit(0)).start()
+                self._send_json({
+                    "ok": True,
+                    "message": "바딩이 로컬 서버가 안전하게 종료되었습니다. 이제 브라우저 탭(Ctrl+W)을 닫아 주세요.",
+                })
+                _graceful_shutdown(delay=0.25)
                 return
 
             _touch_client()
@@ -331,25 +371,48 @@ class BadingiRequestHandler(BaseHTTPRequestHandler):
                 initial_dir = str(body.get("workdir") or settings_store.load().get("workdir") or BASE_DIR)
                 result = _pick_folder_native(initial_dir)
                 if result.get("ok") and result.get("path"):
-                    settings_store.save({"workdir": result["path"]})
+                    saved = settings_store.save({"workdir": result["path"]})
+                    result["recent_workdirs"] = saved.get("recent_workdirs", [])
                 self._send_json(result)
                 return
 
             if path == "/api/run":
+                cfg = settings_store.load()
                 mode = str(body.get("mode") or "gemini")
                 prompt = str(body.get("prompt") or "")
-                workdir = str(body.get("workdir") or settings_store.load().get("workdir") or BASE_DIR)
+                workdir = str(body.get("workdir") or cfg.get("workdir") or BASE_DIR)
                 resume_session = bool(body.get("resume_session", False))
-                settings_store.save({
+                permission_mode = str(
+                    body.get("permission_mode") or cfg.get("permission_mode") or "auto"
+                )
+                saved_cfg = settings_store.save({
                     "workdir": workdir,
                     "mode": mode,
                     "resume_session": resume_session,
+                    "permission_mode": permission_mode,
                 })
                 result = runner.start(
                     mode=mode,
                     prompt=prompt,
                     workdir=workdir,
                     resume_session=resume_session,
+                    permission_mode=permission_mode,
+                )
+                if result.get("ok") and result.get("workdir"):
+                    saved_cfg = settings_store.save({"workdir": result["workdir"]})
+                    result["recent_workdirs"] = saved_cfg.get("recent_workdirs", [])
+                status = HTTPStatus.OK if result.get("ok") else HTTPStatus.BAD_REQUEST
+                self._send_json(result, status=status)
+                return
+
+            if path == "/api/interact":
+                request_id = str(body.get("request_id") or "")
+                option_id = str(body.get("option_id") or "")
+                cancel = bool(body.get("cancel", False))
+                result = runner.respond_interaction(
+                    request_id=request_id,
+                    option_id=option_id,
+                    cancel=cancel,
                 )
                 status = HTTPStatus.OK if result.get("ok") else HTTPStatus.BAD_REQUEST
                 self._send_json(result, status=status)
@@ -408,8 +471,10 @@ def main() -> None:
     monitor_thread = threading.Thread(target=_monitor_auto_shutdown, daemon=True)
     monitor_thread.start()
 
+    global _server_instance
     try:
         server = BadingiHTTPServer((HOST, PORT), BadingiRequestHandler)
+        _server_instance = server
     except OSError as exc:
         log_exception(f"포트 {PORT} 바인딩 실패", exc)
         if _is_already_running() and open_browser:
@@ -424,6 +489,7 @@ def main() -> None:
     except KeyboardInterrupt:
         pass
     finally:
+        runner.shutdown()
         server.server_close()
 
 

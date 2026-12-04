@@ -20,11 +20,11 @@
     </header>
 
     <div id="env-panel" class="panel panel-info" hidden>
-      <div class="panel-header" role="presentation">
-        <h2 class="panel-title">환경 점검 결과</h2>
-        <button type="button" id="btn-env-close" class="btn btn-small">닫기</button>
-      </div>
+      <h2 id="env-panel-title" class="panel-title" tabindex="-1">환경 점검 결과</h2>
       <ul id="env-list" class="plain-list"></ul>
+      <div class="panel-footer" role="presentation">
+        <button type="button" id="btn-env-close" class="btn btn-small">환경 점검 닫기</button>
+      </div>
     </div>
 
     <div class="panel" role="presentation">
@@ -42,6 +42,10 @@
           >
           <button type="button" id="btn-pick-folder" class="btn btn-secondary">폴더 찾기</button>
         </div>
+      </div>
+      <div id="recent-workdir-row" class="field-row recent-row" role="presentation" hidden>
+        <span class="field-label" aria-hidden="true" data-focus-target="select-recent-workdir">최근 작업 폴더</span>
+        <select id="select-recent-workdir" class="select-input select-full" aria-label="최근 작업 폴더"></select>
       </div>
     </div>
 
@@ -72,6 +76,14 @@
           <input type="checkbox" id="chk-resume" aria-label="이전 대화 이어가기">
           <span aria-hidden="true">이전 대화 이어가기</span>
         </div>
+        <div class="option-select-wrap" role="presentation">
+          <span class="option-label" aria-hidden="true" data-focus-target="select-permission-mode">권한 수준</span>
+          <select id="select-permission-mode" class="select-input" aria-label="권한 수준">
+            <option value="default">기본 (중요 작업마다 화면에서 승인 확인)</option>
+            <option value="auto">부분개방 (맥 터미널 auto 수준 - 낮은 권한 자동, 높은 권한 승인 확인 · 권장)</option>
+            <option value="auto_all">전면개방 (모든 도구 자동 허용)</option>
+          </select>
+        </div>
       </div>
 
       <div class="field-row" role="presentation">
@@ -96,6 +108,13 @@
       <p id="status-message" class="status-text" role="status" aria-live="polite">대기 중입니다.</p>
     </div>
 
+    <div id="interaction-panel" class="panel panel-interaction" hidden>
+      <h2 id="interaction-title" class="panel-title" tabindex="-1">권한 승인 요청</h2>
+      <p id="interaction-summary" class="interaction-summary"></p>
+      <pre id="interaction-detail" class="interaction-detail" hidden></pre>
+      <div id="interaction-actions" class="action-row" role="presentation"></div>
+    </div>
+
     <div id="error-guide-panel" class="panel panel-error" hidden>
       <h2 id="error-guide-title" class="panel-title">오류 완충 안내</h2>
       <p id="error-guide-cause" class="error-cause"></p>
@@ -109,6 +128,10 @@
           <div class="option-item" role="presentation" data-check-target="chk-announce">
             <input type="checkbox" id="chk-announce" aria-label="새 출력 자동 읽기" checked>
             <span aria-hidden="true">새 출력 자동 읽기</span>
+          </div>
+          <div class="option-item" role="presentation" data-check-target="chk-sound">
+            <input type="checkbox" id="chk-sound" aria-label="상태 효과음" checked>
+            <span aria-hidden="true">상태 효과음</span>
           </div>
           <button type="button" id="btn-copy-log" class="btn btn-small">로그 복사</button>
           <button type="button" id="btn-clear-log" class="btn btn-small">로그 지우기</button>

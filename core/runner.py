@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 """
-실시간 줄 단위 명령 및 제미나이 CLI 실행 엔진.
+실시간 줄 단위 명령 및 제미나이/안티그래비티 CLI 실행 엔진.
 UI(웹·네이티브 창)와 완전히 분리되어 동작하며,
-실시간 스트리밍, 인코딩/ANSI 정리, 실행 중단, 윈도우 오류 완충을 통합 제공합니다.
+안티그래비티 CLI(agy) 양방향 ACP 스트리밍·권한 승인·도구 진행 안내,
+파워쉘·쉘 실시간 스트리밍, 인코딩/ANSI 정리, 실행 중단, 윈도우 오류 완충을 통합 제공합니다.
 """
 
 from __future__ import annotations
@@ -17,6 +18,14 @@ import threading
 import time
 from typing import Any, Dict, List, Optional
 
+from .acp_client import (
+    AcpError,
+    AcpSessionManager,
+    _build_tool_detail,
+    _format_permission_options,
+    _summarize_tool_target,
+    translate_tool_name,
+)
 from .error_buffer import (
     analyze_error_output,
     build_powershell_utf8_script,
@@ -28,11 +37,49 @@ from .text_cleaner import clean_line_for_reader, decode_bytes_safe
 
 MAX_LOG_LINES = 2000
 
+PERMISSION_MODE_LABELS: Dict[str, str] = {
+    "default": "기본",
+    "auto": "부분개방",
+    "auto_all": "전면개방",
+}
+
+_LEGACY_PERMISSION_MAP: Dict[str, str] = {
+    "plan": "default",
+    "accept_edits": "auto",
+}
+
+
+def normalize_permission_mode(permission_mode: Optional[str]) -> str:
+    mode = (permission_mode or "").strip()
+    if mode in _LEGACY_PERMISSION_MAP:
+        mode = _LEGACY_PERMISSION_MAP[mode]
+    return mode if mode in PERMISSION_MODE_LABELS else "auto"
+
+
+def build_permission_flags(agent_kind: str, permission_mode: str) -> List[str]:
+    """비대화형 CLI 폴백 시 에이전트 종류(agy/gemini)와 3단계 권한 수준에 맞는 옵션을 반환합니다."""
+    mode = normalize_permission_mode(permission_mode)
+    if agent_kind == "agy":
+        if mode == "auto_all":
+            return ["--dangerously-skip-permissions"]
+        if mode == "auto":
+            return ["--mode", "auto"]
+        return []
+
+    if agent_kind == "gemini":
+        if mode == "auto_all":
+            return ["--yolo"]
+        if mode == "auto":
+            return ["--approval-mode", "auto_edit"]
+        return []
+
+    return []
+
 
 class CommandRunner:
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._state: str = "idle"  # idle, running, done, stopped, error
+        self._state: str = "idle"  # idle, running, waiting_input, done, stopped, error
         self._status_message: str = "대기 중입니다."
         self._current_proc: Optional[subprocess.Popen] = None
         self._stop_event = threading.Event()
@@ -42,18 +89,28 @@ class CommandRunner:
         self._last_error_guide: Optional[Dict[str, Any]] = None
         self._subscribers: List[queue.Queue] = []
 
+        # 3단계: 양방향 ACP 세션 및 사용자 승인·협의 대기 상태
+        self._acp = AcpSessionManager()
+        self._active_acp: bool = False
+        self._pending_interaction: Optional[Dict[str, Any]] = None
+        self._interaction_event = threading.Event()
+        self._interaction_response: Optional[Dict[str, Any]] = None
+        self._interaction_counter: int = 0
+
     def is_running(self) -> bool:
         with self._lock:
-            return self._state == "running"
+            return self._state in ("running", "waiting_input")
 
     def get_snapshot(self) -> Dict[str, Any]:
         with self._lock:
             return {
                 "state": self._state,
                 "status_message": self._status_message,
-                "is_running": self._state == "running",
+                "is_running": self._state in ("running", "waiting_input"),
                 "logs": list(self._logs),
                 "error_guide": self._last_error_guide,
+                "pending_interaction": self._pending_interaction,
+                "acp_session": self._acp.get_session_info(),
                 "seq": self._seq,
             }
 
@@ -72,7 +129,7 @@ class CommandRunner:
         with self._lock:
             self._logs.clear()
             self._last_error_guide = None
-            if self._state != "running":
+            if self._state not in ("running", "waiting_input"):
                 self._state = "idle"
                 self._status_message = "로그를 비웠습니다. 대기 중입니다."
         self._broadcast({
@@ -136,12 +193,123 @@ class CommandRunner:
             "error_guide": guide,
         })
 
+    def _set_interaction(self, interaction: Optional[Dict[str, Any]]) -> None:
+        with self._lock:
+            self._pending_interaction = interaction
+        self._broadcast({
+            "type": "interaction",
+            "interaction": interaction,
+        })
+
+    def broadcast_shutdown(
+        self,
+        message: str = "바딩이 로컬 서버가 안전하게 종료되었습니다. 이제 브라우저 탭(Ctrl+W)을 닫아 주세요.",
+    ) -> None:
+        self._broadcast({
+            "type": "shutdown",
+            "message": message,
+        })
+
+    def shutdown(self) -> None:
+        """서버 종료 시 실행 중인 작업과 상주 ACP 프로세스를 모두 안전하게 정리합니다."""
+        try:
+            if self.is_running():
+                self.stop()
+        except Exception as exc:
+            log_exception("종료 중 실행 중단 오류", exc)
+        try:
+            self._acp.shutdown()
+        except Exception as exc:
+            log_exception("ACP 세션 정리 오류", exc)
+
+    def _request_user_interaction(
+        self,
+        kind: str,
+        title: str,
+        summary: str,
+        detail: str,
+        options: List[Dict[str, str]],
+    ) -> Dict[str, Any]:
+        """
+        화면(UI)에 권한 승인/확인 요청을 표시하고 사용자가 응답할 때까지 대기합니다.
+        반환값: {"cancelled": bool, "option_id": str, "label": str}
+        """
+        with self._lock:
+            self._interaction_counter += 1
+            request_id = f"req-{self._interaction_counter}"
+            self._interaction_response = None
+            self._interaction_event.clear()
+
+        payload = {
+            "request_id": request_id,
+            "kind": kind,
+            "title": title,
+            "summary": summary,
+            "detail": detail,
+            "options": options,
+        }
+        self._set_interaction(payload)
+        self._set_status("waiting_input", f"{title}: {summary}")
+
+        while not self._interaction_event.is_set():
+            if self._stop_event.is_set():
+                break
+            self._interaction_event.wait(timeout=0.2)
+
+        with self._lock:
+            resp = self._interaction_response
+            self._interaction_response = None
+        self._set_interaction(None)
+
+        if self._stop_event.is_set() or not resp or resp.get("cancelled"):
+            return {"cancelled": True, "option_id": "", "label": "취소"}
+        return {
+            "cancelled": False,
+            "option_id": str(resp.get("option_id") or ""),
+            "label": str(resp.get("label") or ""),
+        }
+
+    def respond_interaction(
+        self,
+        request_id: str,
+        option_id: str = "",
+        cancel: bool = False,
+    ) -> Dict[str, Any]:
+        with self._lock:
+            pending = self._pending_interaction
+            if not pending:
+                return {"ok": False, "error": "현재 대기 중인 승인·확인 요청이 없습니다."}
+            if request_id and pending.get("request_id") != request_id:
+                return {"ok": False, "error": "이미 처리되었거나 일치하지 않는 요청입니다."}
+
+            chosen_label = "취소"
+            if not cancel:
+                matched = None
+                for opt in pending.get("options") or []:
+                    if opt.get("option_id") == option_id:
+                        matched = opt
+                        break
+                if matched is None:
+                    return {"ok": False, "error": "올바른 선택지를 고르지 않았습니다."}
+                chosen_label = str(matched.get("label") or option_id)
+
+            self._interaction_response = {
+                "cancelled": bool(cancel),
+                "option_id": "" if cancel else option_id,
+                "label": chosen_label,
+            }
+            self._interaction_event.set()
+
+        self._set_status("running", f"선택({chosen_label})을 전달하고 작업을 계속 진행합니다.")
+        return {"ok": True, "label": chosen_label}
+
     def start(
         self,
         mode: str,
         prompt: str,
         workdir: str,
         resume_session: bool = False,
+        permission_mode: str = "auto",
     ) -> Dict[str, Any]:
         prompt_text = (prompt or "").strip()
         if not prompt_text:
@@ -149,6 +317,8 @@ class CommandRunner:
 
         if mode not in ("gemini", "shell", "demo"):
             return {"ok": False, "error": "지원하지 않는 실행 방식입니다."}
+
+        norm_perm = normalize_permission_mode(permission_mode)
 
         norm_dir, dir_err = normalize_workdir(workdir)
         if not norm_dir:
@@ -167,14 +337,16 @@ class CommandRunner:
             return {"ok": False, "error": dir_err}
 
         with self._lock:
-            if self._state == "running":
+            if self._state in ("running", "waiting_input"):
                 return {"ok": False, "error": "이미 작업이 실행 중입니다. 완료되거나 중단한 뒤 다시 시도해 주세요."}
             self._state = "running"
             self._status_message = "작업을 시작합니다."
             self._last_error_guide = None
+            self._pending_interaction = None
             self._stop_event.clear()
 
         self._broadcast({"type": "error_guide", "error_guide": None})
+        self._broadcast({"type": "interaction", "interaction": None})
         self._broadcast({
             "type": "status",
             "state": "running",
@@ -183,28 +355,36 @@ class CommandRunner:
 
         worker = threading.Thread(
             target=self._run_worker,
-            args=(mode, prompt_text, norm_dir, bool(resume_session)),
+            args=(mode, prompt_text, norm_dir, bool(resume_session), norm_perm),
             daemon=True,
         )
         with self._lock:
             self._worker_thread = worker
         worker.start()
-        return {"ok": True, "workdir": norm_dir}
+        return {"ok": True, "workdir": norm_dir, "permission_mode": norm_perm}
 
     def stop(self) -> Dict[str, Any]:
         with self._lock:
-            if self._state != "running":
+            if self._state not in ("running", "waiting_input"):
                 return {"ok": False, "message": "현재 실행 중인 작업이 없습니다."}
             self._stop_event.set()
             proc = self._current_proc
+            active_acp = self._active_acp
+            self._interaction_response = {"cancelled": True, "option_id": "", "label": "중단"}
+            self._interaction_event.set()
 
+        self._set_interaction(None)
         self._set_status("running", "실행을 중단하는 중입니다.")
+        if active_acp:
+            self._acp.cancel_active()
         if proc is not None:
             self._terminate_process_tree(proc)
         return {"ok": True, "message": "실행 중단을 요청했습니다."}
 
     def _terminate_process_tree(self, proc: subprocess.Popen) -> None:
         if proc.poll() is not None:
+            return
+        if proc.pid is None or proc.pid <= 0 or proc.pid == os.getpid():
             return
         try:
             if platform.system() == "Windows":
@@ -242,20 +422,31 @@ class CommandRunner:
         prompt: str,
         workdir: str,
         resume_session: bool,
+        permission_mode: str = "auto",
     ) -> None:
         mode_label = {
             "gemini": "제미나이 요청",
             "shell": "명령어 실행",
             "demo": "테스트 모드",
         }.get(mode, mode)
-        self._emit_line("system", f"[{mode_label}] 작업 폴더: {workdir}")
+        if mode == "gemini":
+            perm_label = PERMISSION_MODE_LABELS.get(
+                normalize_permission_mode(permission_mode), "부분개방"
+            )
+            resume_tag = " · 이어가기" if resume_session else ""
+            self._emit_line(
+                "system",
+                f"[{mode_label}{resume_tag} · 권한: {perm_label}] 작업 폴더: {workdir}",
+            )
+        else:
+            self._emit_line("system", f"[{mode_label}] 작업 폴더: {workdir}")
         self._emit_line("system", f"입력: {prompt}")
 
         try:
             if mode == "demo":
                 self._run_demo(prompt)
             elif mode == "gemini":
-                self._run_gemini(prompt, workdir, resume_session)
+                self._run_gemini(prompt, workdir, resume_session, permission_mode)
             else:
                 self._run_shell(prompt, workdir)
         except Exception as exc:
@@ -267,13 +458,48 @@ class CommandRunner:
         finally:
             with self._lock:
                 self._current_proc = None
+                self._active_acp = False
+            self._set_interaction(None)
 
     def _run_demo(self, prompt: str) -> None:
         """
         외부 API나 파워쉘 없이도 실시간 줄 단위 스트리밍, 실행 중단,
-        윈도우 오류 완충 안내를 맥·윈도우 어디서나 검증할 수 있는 내장 테스트 모드입니다.
+        윈도우 오류 완충 안내, 3단계 권한 승인 요청까지 검증할 수 있는 내장 테스트 모드입니다.
         """
         self._set_status("running", "테스트 모드로 실시간 줄 단위 응답을 생성하고 있습니다.")
+
+        if "승인" in prompt:
+            self._emit_line("system", "[진행] 파일 생성·쓰기: demo_sample.py")
+            time.sleep(0.35)
+            if self._stop_event.is_set():
+                self._emit_line("system", "사용자 요청으로 작업을 중단했습니다.")
+                self._set_status("stopped", "실행이 중단되었습니다.")
+                return
+            self._emit_line("system", "[승인 요청] 파일 생성·쓰기: demo_sample.py")
+            choice = self._request_user_interaction(
+                kind="permission",
+                title="권한 승인 요청 (테스트)",
+                summary="파일 생성·쓰기: demo_sample.py",
+                detail="대상 경로: demo_sample.py\n변경 내용 미리보기:\nprint('안녕하세요, 바딩이 3단계 권한 승인 테스트입니다!')",
+                options=[
+                    {"option_id": "allow", "kind": "allow_once", "label": "허용 (이번 한 번)", "raw_name": "Allow"},
+                    {"option_id": "deny", "kind": "reject_once", "label": "거부 (이번 요청)", "raw_name": "Deny"},
+                ],
+            )
+            if choice["cancelled"] or self._stop_event.is_set():
+                self._emit_line("system", "사용자 요청으로 작업을 중단했습니다.")
+                self._set_status("stopped", "실행이 중단되었습니다.")
+                return
+            self._emit_line("system", f"[승인 선택] {choice['label']}")
+            if choice["option_id"] == "allow":
+                self._emit_line("system", "[완료] 파일 생성·쓰기: demo_sample.py (실제 파일은 만들지 않는 안전 테스트)")
+                self._emit_line("stdout", "권한 승인을 확인했습니다. 실제 제미나이 요청에서는 이 시점에 파일이 생성되고 작업이 이어집니다.")
+                self._set_status("done", "권한 승인 테스트가 완료되었습니다.")
+            else:
+                self._emit_line("system", "[거부됨] 파일 생성·쓰기: demo_sample.py")
+                self._emit_line("stdout", "요청을 거부하셨으므로 파일을 만들지 않고 안전하게 작업을 마쳤습니다.")
+                self._set_status("done", "권한 거부 테스트가 완료되었습니다.")
+            return
 
         if "정책" in prompt:
             raw_lines = [
@@ -320,7 +546,7 @@ class CommandRunner:
             ("stdout", "\x1b[32m1단계: 요청 내용을 확인했습니다.\x1b[0m"),
             ("stdout", f"2단계: 입력하신 문장은 '{prompt}' 입니다."),
             ("stdout", "3단계: ANSI 색상 코드와 장식 문자를 제거하고 순수 줄 단위 한글로 출력합니다."),
-            ("stdout", "4단계: '정책', '인코딩', '경로', '긴작업' 키워드를 입력하면 오류 완충과 중단 기능도 바로 시험할 수 있습니다."),
+            ("stdout", "4단계: '정책', '인코딩', '경로', '긴작업', '승인' 키워드로 오류 완충·중단·권한 승인을 시험할 수 있습니다."),
             ("stdout", "5단계: 테스트 응답이 정상적으로 완료되었습니다."),
         ]
         self._stream_demo_lines(raw_lines, exit_code=0, mode="demo", delay=0.45)
@@ -340,7 +566,6 @@ class CommandRunner:
                 return
             self._emit_line(stream, raw_line)
             collected.append(clean_line_for_reader(raw_line))
-            # 중단 반응성을 높이기 위해 잘게 쪼개 대기
             steps = max(1, int(delay / 0.05))
             for _ in range(steps):
                 if self._stop_event.is_set():
@@ -356,7 +581,13 @@ class CommandRunner:
         else:
             self._set_status("done", "작업이 완료되었습니다.")
 
-    def _run_gemini(self, prompt: str, workdir: str, resume_session: bool) -> None:
+    def _run_gemini(
+        self,
+        prompt: str,
+        workdir: str,
+        resume_session: bool,
+        permission_mode: str = "auto",
+    ) -> None:
         agent_kind, agent_path = detect_agent_cli()
         if not agent_kind or not agent_path:
             msg = "AI 에이전트 CLI(agy 또는 gemini)를 찾지 못했습니다."
@@ -366,6 +597,221 @@ class CommandRunner:
             self._set_status("error", "AI 에이전트 CLI를 찾을 수 없습니다. 아래 안내를 확인해 주세요.")
             return
 
+        # 안티그래비티 CLI(agy)는 3단계 양방향 ACP 스트리밍·권한 승인 모드로 우선 실행
+        if agent_kind == "agy":
+            fallback_reason = self._run_gemini_acp(
+                agent_path=agent_path,
+                prompt=prompt,
+                workdir=workdir,
+                resume_session=resume_session,
+                permission_mode=permission_mode,
+            )
+            if fallback_reason is None:
+                return
+            self._emit_line(
+                "system",
+                f"[안내] 양방향 ACP 연결이 어려워 일반 모드로 자동 전환합니다: {fallback_reason}",
+            )
+
+        self._run_gemini_oneshot(
+            agent_kind=agent_kind,
+            agent_path=agent_path,
+            prompt=prompt,
+            workdir=workdir,
+            resume_session=resume_session,
+            permission_mode=permission_mode,
+        )
+
+    def _run_gemini_acp(
+        self,
+        agent_path: str,
+        prompt: str,
+        workdir: str,
+        resume_session: bool,
+        permission_mode: str,
+    ) -> Optional[str]:
+        """
+        agy acp 양방향 프로토콜로 프롬프트를 실행합니다.
+        반환값: None이면 ACP로 완료(또는 중단/오류 처리 완료), 문자열이면 비대화형 폴백 사유.
+        """
+        norm_perm = normalize_permission_mode(permission_mode)
+        self._set_status("running", "안티그래비티(agy) 양방향 대화 채널을 준비하는 중입니다.")
+        with self._lock:
+            self._active_acp = True
+
+        msg_buf_lock = threading.Lock()
+        msg_buf: List[str] = []
+        tool_states: Dict[str, str] = {}
+        thought_announced = {"done": False}
+        collected_errors: List[str] = []
+
+        def _flush_msg_buf(force_partial: bool = False) -> None:
+            with msg_buf_lock:
+                joined = "".join(msg_buf)
+                if not joined:
+                    return
+                if "\n" in joined:
+                    parts = joined.split("\n")
+                    to_emit = parts[:-1]
+                    rem = parts[-1]
+                    msg_buf.clear()
+                    if force_partial and rem:
+                        to_emit.append(rem)
+                    elif rem:
+                        msg_buf.append(rem)
+                elif force_partial:
+                    to_emit = [joined]
+                    msg_buf.clear()
+                else:
+                    return
+            for line in to_emit:
+                self._emit_line("stdout", line)
+
+        def _on_update(params: Dict[str, Any]) -> None:
+            upd = params.get("update")
+            if not isinstance(upd, dict):
+                return
+            kind = str(upd.get("sessionUpdate") or "")
+
+            if kind == "agent_message_chunk":
+                content = upd.get("content") or {}
+                if isinstance(content, dict) and content.get("type") == "text":
+                    chunk = str(content.get("text") or "")
+                    if chunk:
+                        with msg_buf_lock:
+                            msg_buf.append(chunk)
+                        if "\n" in chunk:
+                            _flush_msg_buf(force_partial=False)
+                return
+
+            if kind == "agent_thought_chunk":
+                if not thought_announced["done"]:
+                    thought_announced["done"] = True
+                    self._set_status("running", "에이전트가 요청을 분석하고 작업 계획을 세우는 중입니다.")
+                return
+
+            if kind in ("tool_call", "tool_call_update"):
+                _flush_msg_buf(force_partial=True)
+                call_id = str(upd.get("toolCallId") or "")
+                status = str(upd.get("status") or "")
+                tool_name = translate_tool_name(str(upd.get("name") or ""))
+                target = _summarize_tool_target(upd, workdir)
+                label = f"{tool_name}: {target}" if target else tool_name
+
+                prev_status = tool_states.get(call_id) if call_id else None
+                if call_id and prev_status == status:
+                    return
+                if call_id:
+                    tool_states[call_id] = status
+
+                if status == "in_progress":
+                    self._emit_line("system", f"[진행] {label}")
+                    self._set_status("running", f"작업 진행 중: {tool_name}")
+                elif status == "completed":
+                    self._emit_line("system", f"[완료] {label}")
+                elif status == "failed":
+                    self._emit_line("stderr", f"[실패] {label}")
+                    raw_out = upd.get("rawOutput")
+                    if isinstance(raw_out, str) and raw_out.strip():
+                        first_line = raw_out.strip().splitlines()[0][:200]
+                        self._emit_line("stderr", f"사유: {first_line}")
+                        collected_errors.append(raw_out.strip())
+                return
+
+        def _on_permission(_req_id: Any, params: Dict[str, Any]) -> Dict[str, Any]:
+            _flush_msg_buf(force_partial=True)
+            tool_call = params.get("toolCall") if isinstance(params.get("toolCall"), dict) else {}
+            options = _format_permission_options(params.get("options"))
+            tool_name = translate_tool_name(str(tool_call.get("name") or ""))
+            target = _summarize_tool_target(tool_call, workdir)
+            summary = f"{tool_name}: {target}" if target else tool_name
+
+            # 전면개방 모드: 자동 허용 후 로그에만 투명하게 기록
+            if norm_perm == "auto_all":
+                allow_id = ""
+                for opt in options:
+                    if "allow" in opt["kind"].lower() or "allow" in opt["option_id"].lower():
+                        allow_id = opt["option_id"]
+                        break
+                if allow_id:
+                    self._emit_line("system", f"[자동 허용] {summary}")
+                    return {"outcome": "selected", "optionId": allow_id}
+
+            # 기본·부분개방 모드: 화면에 권한 승인 요청을 띄우고 사용자 응답 대기
+            detail = _build_tool_detail(tool_call, workdir)
+            self._emit_line("system", f"[승인 요청] {summary}")
+            choice = self._request_user_interaction(
+                kind="permission",
+                title="권한 승인 요청",
+                summary=summary,
+                detail=detail,
+                options=options,
+            )
+            if choice["cancelled"] or not choice["option_id"]:
+                self._emit_line("system", "[승인 취소] 요청을 취소했습니다.")
+                return {"outcome": "cancelled"}
+
+            self._emit_line("system", f"[승인 선택] {choice['label']}")
+            return {"outcome": "selected", "optionId": choice["option_id"]}
+
+        try:
+            self._acp.run_prompt(
+                agent_path=agent_path,
+                workdir=workdir,
+                prompt=prompt,
+                resume_session=resume_session,
+                permission_mode=norm_perm,
+                on_update=_on_update,
+                on_permission=_on_permission,
+                stop_event=self._stop_event,
+            )
+            _flush_msg_buf(force_partial=True)
+
+            if self._stop_event.is_set():
+                self._emit_line("system", "사용자 요청으로 작업을 중단했습니다.")
+                self._set_status("stopped", "실행이 중단되었습니다.")
+                return None
+
+            self._emit_line(
+                "system",
+                "작업이 완료되었습니다. 이어서 답하거나 추가 요청을 하려면 '이전 대화 이어가기'를 켠 상태로 입력하세요.",
+            )
+            self._set_status("done", "작업이 완료되었습니다.")
+            return None
+
+        except AcpError as exc:
+            _flush_msg_buf(force_partial=True)
+            err_msg = str(exc)
+            if self._stop_event.is_set():
+                self._emit_line("system", "사용자 요청으로 작업을 중단했습니다.")
+                self._set_status("stopped", "실행이 중단되었습니다.")
+                return None
+
+            # ACP 시작·초기화 자체가 안 되는 환경이면 비대화형 폴백 시도
+            if "agy acp 실행 실패" in err_msg or "ACP 초기화 실패" in err_msg:
+                return err_msg
+
+            self._emit_line("stderr", f"에이전트 실행 오류: {err_msg}")
+            combined = "\n".join(collected_errors + [err_msg])
+            guide = analyze_error_output(combined, 1, "gemini")
+            self._set_error_guide(guide)
+            self._set_status(
+                "error",
+                f"오류가 감지되었습니다: {guide['title']}. 아래 오류 완충 안내를 확인해 주세요."
+                if guide
+                else "에이전트 실행 중 오류가 발생했습니다.",
+            )
+            return None
+
+    def _run_gemini_oneshot(
+        self,
+        agent_kind: str,
+        agent_path: str,
+        prompt: str,
+        workdir: str,
+        resume_session: bool,
+        permission_mode: str = "auto",
+    ) -> None:
         env = os.environ.copy()
         env["PYTHONUNBUFFERED"] = "1"
         env["PYTHONIOENCODING"] = "utf-8"
@@ -377,22 +823,23 @@ class CommandRunner:
         agent_label = "안티그래비티 CLI(agy)" if agent_kind == "agy" else "제미나이 CLI(gemini)"
         self._set_status("running", f"{agent_label}에 요청을 전달하고 응답을 기다리는 중입니다.")
 
+        perm_flags = build_permission_flags(agent_kind, permission_mode)
+
         if platform.system() == "Windows":
-            # 윈도우에서 한글·줄바꿈·특수문자 프롬프트가 깨지지 않도록
-            # 환경변수(BADINGI_PROMPT)와 UTF-8 PowerShell 경유 방식을 사용합니다.
             ps_exe = shutil.which("pwsh") or shutil.which("powershell") or "powershell.exe"
             env["BADINGI_PROMPT"] = prompt
             escaped_exe = agent_path.replace("'", "''")
+            perm_str = (" " + " ".join(perm_flags)) if perm_flags else ""
             if agent_kind == "agy":
                 if resume_session:
-                    ps_cmd = f"& '{escaped_exe}' -c -p $env:BADINGI_PROMPT"
+                    ps_cmd = f"& '{escaped_exe}'{perm_str} -c -p $env:BADINGI_PROMPT"
                 else:
-                    ps_cmd = f"& '{escaped_exe}' -p $env:BADINGI_PROMPT"
+                    ps_cmd = f"& '{escaped_exe}'{perm_str} -p $env:BADINGI_PROMPT"
             else:
                 if resume_session:
-                    ps_cmd = f"& '{escaped_exe}' --resume latest -p $env:BADINGI_PROMPT"
+                    ps_cmd = f"& '{escaped_exe}'{perm_str} --resume latest -p $env:BADINGI_PROMPT"
                 else:
-                    ps_cmd = f"& '{escaped_exe}' -p $env:BADINGI_PROMPT"
+                    ps_cmd = f"& '{escaped_exe}'{perm_str} -p $env:BADINGI_PROMPT"
             script = build_powershell_utf8_script(ps_cmd)
             self._execute_subprocess(
                 cmd=[ps_exe, "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "-"],
@@ -403,6 +850,7 @@ class CommandRunner:
             )
         else:
             cmd = [agent_path]
+            cmd.extend(perm_flags)
             if agent_kind == "agy":
                 if resume_session:
                     cmd.append("-c")
@@ -507,7 +955,6 @@ class CommandRunner:
                     if not chunk:
                         break
                     buffer.extend(chunk)
-                    # 줄바꿈(\n)이 도착하는 즉시 한 줄씩 분리해 실시간 전송
                     while True:
                         nl_idx = buffer.find(b"\n")
                         if nl_idx == -1:

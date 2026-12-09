@@ -1,0 +1,1273 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>바딩이 효과음 미리듣기 및 설정</title>
+  <style>
+    :root {
+      --bg-page: #f4f6f9;
+      --bg-surface: #ffffff;
+      --bg-subtle: #eef2f6;
+      --bg-selected: #edf7f1;
+      --border-default: #cbd5e1;
+      --border-strong: #64748b;
+      --border-selected: #0f6b46;
+      --text-primary: #111827;
+      --text-secondary: #374151;
+      --text-muted: #4b5563;
+      --accent-primary: #0f4c81;
+      --accent-primary-hover: #0a365c;
+      --accent-playing: #7c2d12;
+      --accent-selected: #0f6b46;
+      --accent-selected-hover: #0a4d32;
+      --accent-danger: #991b1b;
+      --focus-ring: #d97706;
+      --radius-md: 10px;
+      --radius-sm: 6px;
+      --shadow-sm: 0 1px 3px rgba(17, 24, 39, 0.08);
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-behavior: smooth;
+    }
+
+    body {
+      margin: 0;
+      font-family: "Malgun Gothic", "맑은 고딕", "Segoe UI", system-ui, -apple-system, sans-serif;
+      font-size: 16px;
+      line-height: 1.6;
+      color: var(--text-primary);
+      background-color: var(--bg-page);
+    }
+
+    [hidden] {
+      display: none !important;
+    }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    .skip-links {
+      position: relative;
+      z-index: 1000;
+    }
+
+    .skip-link {
+      position: absolute;
+      top: -120px;
+      left: 12px;
+      background: var(--accent-primary);
+      color: #ffffff;
+      padding: 10px 16px;
+      border-radius: var(--radius-sm);
+      text-decoration: none;
+      font-weight: 700;
+      border: 2px solid #ffffff;
+    }
+
+    .skip-link:focus {
+      top: 12px;
+      outline: 3px solid var(--focus-ring);
+      outline-offset: 2px;
+    }
+
+    :focus-visible {
+      outline: 3px solid var(--focus-ring);
+      outline-offset: 2px;
+    }
+
+    .container {
+      max-width: 1000px;
+      margin: 0 auto;
+      padding: 24px 16px 56px;
+    }
+
+    header.page-header {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-default);
+      border-radius: var(--radius-md);
+      padding: 22px 24px;
+      box-shadow: var(--shadow-sm);
+      margin-bottom: 18px;
+    }
+
+    .header-top {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+      margin-bottom: 8px;
+    }
+
+    .page-header h1 {
+      margin: 0;
+      font-size: 1.65rem;
+      line-height: 1.3;
+    }
+
+    .page-header p {
+      margin: 0 0 14px;
+      color: var(--text-secondary);
+    }
+
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 14px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border-default);
+    }
+
+    .check-group,
+    .volume-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .check-group {
+      padding: 6px 10px;
+      border: 1px solid var(--border-default);
+      border-radius: var(--radius-sm);
+      background: var(--bg-subtle);
+      font-weight: 700;
+    }
+
+    .check-group input[type="checkbox"] {
+      width: 18px;
+      height: 18px;
+      cursor: pointer;
+    }
+
+    .volume-group label {
+      font-weight: 700;
+    }
+
+    .volume-group input[type="range"] {
+      width: 140px;
+      accent-color: var(--accent-primary);
+      cursor: pointer;
+    }
+
+    .volume-value {
+      min-width: 3.4rem;
+      font-weight: 700;
+      color: var(--accent-primary);
+    }
+
+    .status-banner {
+      margin-top: 14px;
+      padding: 10px 14px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-selected);
+      background: var(--bg-selected);
+      color: var(--text-primary);
+      font-weight: 700;
+    }
+
+    .status-banner.is-error {
+      border-color: var(--accent-danger);
+      background: #fef2f2;
+      color: var(--accent-danger);
+    }
+
+    nav.category-nav {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-default);
+      border-radius: var(--radius-md);
+      padding: 12px 16px;
+      margin-bottom: 20px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .category-nav-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    .category-nav-list a {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 14px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong);
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      text-decoration: none;
+      font-weight: 700;
+      font-size: 0.94rem;
+    }
+
+    .category-nav-list a:hover {
+      background: var(--bg-subtle);
+    }
+
+    .nav-status-tag {
+      font-size: 0.8rem;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--bg-subtle);
+      color: var(--text-secondary);
+      border: 1px solid var(--border-default);
+    }
+
+    .nav-status-tag.is-custom {
+      background: var(--accent-selected);
+      color: #ffffff;
+      border-color: var(--accent-selected);
+    }
+
+    section.category-section,
+    section.summary-section {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-default);
+      border-radius: var(--radius-md);
+      padding: 22px 24px;
+      margin-bottom: 20px;
+      box-shadow: var(--shadow-sm);
+      scroll-margin-top: 16px;
+    }
+
+    .category-header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+      padding-bottom: 14px;
+      margin-bottom: 14px;
+      border-bottom: 2px solid var(--bg-subtle);
+    }
+
+    .category-header h2 {
+      margin: 0 0 4px;
+      font-size: 1.3rem;
+    }
+
+    .category-desc {
+      margin: 0;
+      color: var(--text-secondary);
+      font-size: 0.95rem;
+    }
+
+    .category-current-wrap {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .current-choice-box {
+      background: var(--bg-subtle);
+      border: 1px solid var(--border-default);
+      border-radius: var(--radius-sm);
+      padding: 8px 14px;
+      font-size: 0.92rem;
+      min-width: 220px;
+    }
+
+    .current-choice-box.has-custom {
+      background: var(--bg-selected);
+      border-color: var(--border-selected);
+    }
+
+    .current-choice-label {
+      display: block;
+      font-size: 0.8rem;
+      font-weight: 700;
+      color: var(--text-muted);
+    }
+
+    .current-choice-box.has-custom .current-choice-label {
+      color: var(--accent-selected);
+    }
+
+    .sound-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: grid;
+      gap: 12px;
+    }
+
+    .sound-item {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 15px 16px;
+      border: 2px solid var(--border-default);
+      border-radius: var(--radius-sm);
+      background: var(--bg-surface);
+    }
+
+    .sound-item.is-selected {
+      background: var(--bg-selected);
+      border-color: var(--border-selected);
+    }
+
+    .sound-item.is-playing {
+      border-color: var(--accent-primary);
+      box-shadow: inset 4px 0 0 var(--accent-primary);
+    }
+
+    .sound-info {
+      flex: 1 1 320px;
+      min-width: 0;
+    }
+
+    .sound-title-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 4px;
+    }
+
+    .sound-title {
+      margin: 0;
+      font-size: 1.04rem;
+      font-weight: 700;
+    }
+
+    .badge {
+      display: inline-block;
+      font-size: 0.8rem;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+    }
+
+    .badge-selected {
+      background: var(--accent-selected);
+      color: #ffffff;
+    }
+
+    .badge-playing {
+      background: var(--accent-playing);
+      color: #ffffff;
+    }
+
+    .badge-missing {
+      background: var(--accent-danger);
+      color: #ffffff;
+    }
+
+    .sound-meta {
+      margin: 0 0 4px;
+      font-size: 0.88rem;
+      color: var(--text-muted);
+      font-family: Consolas, "Courier New", monospace;
+      word-break: break-all;
+    }
+
+    .sound-desc {
+      margin: 0;
+      font-size: 0.94rem;
+      color: var(--text-secondary);
+    }
+
+    .sound-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+
+    button,
+    a.btn-link {
+      font-family: inherit;
+      font-size: 0.95rem;
+      font-weight: 700;
+      line-height: 1.2;
+      padding: 10px 16px;
+      min-height: 44px;
+      min-width: 104px;
+      border-radius: var(--radius-sm);
+      border: 2px solid transparent;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      text-decoration: none;
+    }
+
+    button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .btn-preview {
+      background: var(--bg-surface);
+      color: var(--accent-primary);
+      border-color: var(--accent-primary);
+    }
+
+    .btn-preview:hover:not(:disabled) {
+      background: #e8f1f8;
+    }
+
+    .btn-preview[aria-pressed="true"] {
+      background: var(--accent-playing);
+      color: #ffffff;
+      border-color: var(--accent-playing);
+    }
+
+    .btn-select {
+      background: var(--accent-primary);
+      color: #ffffff;
+      border-color: var(--accent-primary);
+    }
+
+    .btn-select:hover:not(:disabled) {
+      background: var(--accent-primary-hover);
+      border-color: var(--accent-primary-hover);
+    }
+
+    .btn-select[aria-pressed="true"] {
+      background: var(--accent-selected);
+      color: #ffffff;
+      border-color: var(--accent-selected);
+    }
+
+    .btn-select[aria-pressed="true"]:hover:not(:disabled) {
+      background: var(--accent-selected-hover);
+      border-color: var(--accent-selected-hover);
+    }
+
+    .btn-secondary,
+    a.btn-link {
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      border-color: var(--border-strong);
+    }
+
+    .btn-secondary:hover:not(:disabled),
+    a.btn-link:hover {
+      background: var(--bg-subtle);
+    }
+
+    .btn-danger {
+      background: var(--bg-surface);
+      color: var(--accent-danger);
+      border-color: var(--accent-danger);
+    }
+
+    .btn-danger:hover:not(:disabled) {
+      background: #fef2f2;
+    }
+
+    .table-wrap {
+      overflow-x: auto;
+      margin: 14px 0 18px;
+    }
+
+    table.summary-table {
+      width: 100%;
+      border-collapse: collapse;
+      min-width: 560px;
+    }
+
+    table.summary-table caption {
+      text-align: left;
+      font-weight: 700;
+      margin-bottom: 10px;
+      color: var(--text-secondary);
+    }
+
+    table.summary-table th,
+    table.summary-table td {
+      border: 1px solid var(--border-default);
+      padding: 12px;
+      text-align: left;
+      vertical-align: middle;
+    }
+
+    table.summary-table thead th {
+      background: var(--bg-subtle);
+      font-weight: 700;
+    }
+
+    table.summary-table tbody th {
+      background: #fafbfc;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+
+    .summary-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    @media (max-width: 640px) {
+      .sound-actions {
+        width: 100%;
+      }
+
+      .sound-actions button {
+        flex: 1 1 120px;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      html {
+        scroll-behavior: auto;
+      }
+    }
+
+    @media (forced-colors: active) {
+      .sound-item,
+      .current-choice-box,
+      button,
+      a.btn-link,
+      .category-nav-list a {
+        border: 2px solid ButtonText;
+      }
+
+      .sound-item.is-selected {
+        border: 3px solid Highlight;
+      }
+
+      .btn-select[aria-pressed="true"],
+      .btn-preview[aria-pressed="true"] {
+        background: Highlight;
+        color: HighlightText;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="skip-links">
+    <a class="skip-link" href="#main-content">본문 바로가기</a>
+    <a class="skip-link" href="#summary-section">현재 적용 요약으로 바로가기</a>
+  </div>
+
+  <div id="sr-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+
+  <div class="container">
+    <header class="page-header">
+      <div class="header-top">
+        <h1>바딩이 효과음 미리듣기 및 설정</h1>
+        <a class="btn-link" href="/">바딩이 화면으로 이동</a>
+      </div>
+      <p>
+        Windows 10 기본 효과음 중 4가지 작업 상황에 어울리는 5가지 후보를 들어보고 고를 수 있습니다.
+        <strong>들어보기</strong>로 확인한 뒤 <strong>설정하기</strong> 버튼을 누르면 바딩이에 <strong>즉시 적용되고 자동 저장</strong>됩니다.
+        키보드 <kbd>Esc</kbd> 키로 재생 중인 소리를 바로 멈출 수 있습니다.
+      </p>
+
+      <div class="toolbar" role="region" aria-label="효과음 전체 제어">
+        <label class="check-group">
+          <input type="checkbox" id="chk-sound-enabled" checked>
+          <span>바딩이 상태 효과음 사용</span>
+        </label>
+
+        <div class="volume-group">
+          <label for="volume-control">음량</label>
+          <input
+            id="volume-control"
+            type="range"
+            min="0"
+            max="100"
+            step="5"
+            value="80"
+            aria-valuetext="80퍼센트"
+          >
+          <span id="volume-value" class="volume-value" aria-hidden="true">80%</span>
+        </div>
+
+        <button id="stop-all-btn" type="button" class="btn-secondary">
+          재생 중지
+        </button>
+      </div>
+
+      <div id="status-banner" class="status-banner" hidden></div>
+    </header>
+
+    <nav class="category-nav" aria-label="상황별 바로가기">
+      <ul id="category-nav-list" class="category-nav-list"></ul>
+    </nav>
+
+    <main id="main-content" tabindex="-1">
+      <div id="categories-container">
+        <p>효과음 목록을 불러오는 중입니다...</p>
+      </div>
+
+      <section id="summary-section" class="summary-section" aria-labelledby="summary-heading">
+        <h2 id="summary-heading">현재 바딩이에 적용된 효과음 요약</h2>
+        <p class="category-desc">
+          별도로 선택하지 않은 상황은 바딩이 기본 합성음으로 재생됩니다. 이 창을 닫아도 바딩이 프로그램은 계속 유지됩니다.
+        </p>
+
+        <div class="table-wrap">
+          <table class="summary-table">
+            <caption>상황별 바딩이 적용 효과음</caption>
+            <thead>
+              <tr>
+                <th scope="col">작업 상황</th>
+                <th scope="col">현재 적용된 효과음</th>
+                <th scope="col">원본 파일</th>
+                <th scope="col">확인</th>
+              </tr>
+            </thead>
+            <tbody id="summary-tbody"></tbody>
+          </table>
+        </div>
+
+        <div class="summary-actions" role="group" aria-label="전체 효과음 제어">
+          <button id="play-sequence-btn" type="button" class="btn-select">
+            적용된 Windows 효과음 순서대로 들어보기
+          </button>
+          <button id="reset-all-btn" type="button" class="btn-danger">
+            모두 기본 합성음으로 되돌리기
+          </button>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    (() => {
+      "use strict";
+
+      const state = {
+        categories: [],
+        selection: { working: "", waiting: "", error: "", completed: "" },
+        volume: 80,
+        soundEnabled: true,
+        currentAudio: null,
+        playingSoundId: null,
+        sequenceActive: false,
+        sequenceTimer: null,
+      };
+
+      const soundById = new Map();
+      const soundByFileAndCat = new Map();
+      const categoryById = new Map();
+
+      const els = {
+        srStatus: document.getElementById("sr-status"),
+        chkSoundEnabled: document.getElementById("chk-sound-enabled"),
+        volumeControl: document.getElementById("volume-control"),
+        volumeValue: document.getElementById("volume-value"),
+        stopAllBtn: document.getElementById("stop-all-btn"),
+        statusBanner: document.getElementById("status-banner"),
+        navList: document.getElementById("category-nav-list"),
+        categoriesContainer: document.getElementById("categories-container"),
+        summaryTbody: document.getElementById("summary-tbody"),
+        playSequenceBtn: document.getElementById("play-sequence-btn"),
+        resetAllBtn: document.getElementById("reset-all-btn"),
+      };
+
+      let announceTimer = null;
+      function announce(msg) {
+        if (!els.srStatus) return;
+        els.srStatus.textContent = "";
+        window.clearTimeout(announceTimer);
+        announceTimer = window.setTimeout(() => {
+          els.srStatus.textContent = msg;
+        }, 30);
+      }
+
+      function showBanner(msg, isError) {
+        if (!els.statusBanner) return;
+        els.statusBanner.textContent = msg;
+        els.statusBanner.classList.toggle("is-error", Boolean(isError));
+        els.statusBanner.hidden = false;
+        announce(msg);
+      }
+
+      async function apiJson(url, options) {
+        const res = await fetch(url, options);
+        const data = await res.json().catch(() => ({}));
+        return { ok: res.ok, status: res.status, data };
+      }
+
+      function stopPlayback(silent) {
+        if (state.sequenceTimer) {
+          window.clearTimeout(state.sequenceTimer);
+          state.sequenceTimer = null;
+        }
+        state.sequenceActive = false;
+        if (state.currentAudio) {
+          try {
+            state.currentAudio.pause();
+            state.currentAudio.currentTime = 0;
+          } catch (_err) {
+            // ignore
+          }
+          state.currentAudio = null;
+        }
+        const wasPlaying = state.playingSoundId !== null;
+        state.playingSoundId = null;
+        updatePlayingUI();
+        if (!silent && wasPlaying) {
+          announce("효과음 재생을 중지했습니다.");
+        }
+      }
+
+      function playSound(soundId, options) {
+        const opts = options || {};
+        const sound = soundById.get(soundId);
+        if (!sound) return;
+        if (!sound.available) {
+          showBanner(`${sound.file_name} 파일을 찾을 수 없어 재생할 수 없습니다.`, true);
+          return;
+        }
+
+        if (!opts.forceRestart && state.playingSoundId === soundId && !state.sequenceActive) {
+          stopPlayback(false);
+          return;
+        }
+
+        stopPlayback(true);
+        const audio = new Audio(sound.url);
+        audio.volume = Math.max(0, Math.min(1, state.volume / 100));
+        state.currentAudio = audio;
+        state.playingSoundId = soundId;
+        if (opts.inSequence) {
+          state.sequenceActive = true;
+        }
+        updatePlayingUI();
+
+        if (!opts.silentAnnounce) {
+          announce(`${sound.categoryName} 후보 ${sound.index}, ${sound.title} 들어보기 재생 중입니다.`);
+        }
+
+        audio.addEventListener("ended", () => {
+          if (state.currentAudio === audio) {
+            state.currentAudio = null;
+            state.playingSoundId = null;
+            updatePlayingUI();
+            if (typeof opts.onEnded === "function") {
+              opts.onEnded();
+            }
+          }
+        });
+
+        audio.addEventListener("error", () => {
+          if (state.currentAudio === audio) {
+            stopPlayback(true);
+            showBanner(`${sound.title} 재생 중 오류가 발생했습니다.`, true);
+          }
+        });
+
+        const playPromise = audio.play();
+        if (playPromise && typeof playPromise.catch === "function") {
+          playPromise.catch(() => {
+            stopPlayback(true);
+            showBanner("오디오 재생이 차단되었습니다. 버튼을 다시 눌러 주세요.", true);
+          });
+        }
+      }
+
+      async function saveSoundSettings(partial, successMsg) {
+        try {
+          const { ok, data } = await apiJson("/api/settings", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(partial),
+          });
+          if (!ok || !data.ok) {
+            showBanner("설정을 저장하지 못했습니다. 바딩이 서버 연결을 확인해 주세요.", true);
+            return false;
+          }
+          const saved = data.settings || {};
+          if (saved.sound_selection) {
+            state.selection = Object.assign(
+              { working: "", waiting: "", error: "", completed: "" },
+              saved.sound_selection
+            );
+          }
+          if (typeof saved.sound_volume === "number") {
+            state.volume = saved.sound_volume;
+            syncVolumeUI();
+          }
+          if (typeof saved.sound_enabled === "boolean") {
+            state.soundEnabled = saved.sound_enabled;
+            els.chkSoundEnabled.checked = state.soundEnabled;
+          }
+          updateSelectionUI();
+          renderSummary();
+          if (successMsg) {
+            showBanner(successMsg, false);
+          }
+          return true;
+        } catch (_err) {
+          showBanner("바딩이 로컬 서버에 연결하지 못했습니다.", true);
+          return false;
+        }
+      }
+
+      function syncVolumeUI() {
+        els.volumeControl.value = String(state.volume);
+        els.volumeValue.textContent = `${state.volume}%`;
+        els.volumeControl.setAttribute("aria-valuetext", `${state.volume}퍼센트`);
+        if (state.currentAudio) {
+          state.currentAudio.volume = Math.max(0, Math.min(1, state.volume / 100));
+        }
+      }
+
+      function getSelectedSound(categoryId) {
+        const fname = state.selection[categoryId];
+        if (!fname) return null;
+        return soundByFileAndCat.get(`${categoryId}::${fname}`) || null;
+      }
+
+      function renderLayout() {
+        els.navList.innerHTML = "";
+        els.categoriesContainer.innerHTML = "";
+
+        state.categories.forEach((cat, catIdx) => {
+          const navLi = document.createElement("li");
+          const navA = document.createElement("a");
+          navA.href = `#section-${cat.id}`;
+
+          const navText = document.createElement("span");
+          navText.textContent = `${catIdx + 1}. ${cat.short_name}`;
+
+          const navTag = document.createElement("span");
+          navTag.className = "nav-status-tag";
+          navTag.id = `nav-status-${cat.id}`;
+          navTag.textContent = "기본 합성음";
+
+          navA.appendChild(navText);
+          navA.appendChild(navTag);
+          navLi.appendChild(navA);
+          els.navList.appendChild(navLi);
+
+          const section = document.createElement("section");
+          section.className = "category-section";
+          section.id = `section-${cat.id}`;
+          section.setAttribute("aria-labelledby", `heading-${cat.id}`);
+
+          const headerDiv = document.createElement("div");
+          headerDiv.className = "category-header";
+
+          const titleWrap = document.createElement("div");
+          const h2 = document.createElement("h2");
+          h2.id = `heading-${cat.id}`;
+          h2.textContent = `${catIdx + 1}. ${cat.name}`;
+          const descP = document.createElement("p");
+          descP.className = "category-desc";
+          descP.textContent = cat.description;
+          titleWrap.appendChild(h2);
+          titleWrap.appendChild(descP);
+
+          const currentWrap = document.createElement("div");
+          currentWrap.className = "category-current-wrap";
+
+          const currentBox = document.createElement("div");
+          currentBox.className = "current-choice-box";
+          currentBox.id = `current-choice-${cat.id}`;
+          const currentLabel = document.createElement("span");
+          currentLabel.className = "current-choice-label";
+          currentLabel.textContent = "현재 바딩이 적용음";
+          const currentVal = document.createElement("strong");
+          currentVal.id = `current-choice-value-${cat.id}`;
+          currentVal.textContent = "바딩이 기본 합성음";
+          currentBox.appendChild(currentLabel);
+          currentBox.appendChild(currentVal);
+
+          const btnUseBuiltin = document.createElement("button");
+          btnUseBuiltin.type = "button";
+          btnUseBuiltin.className = "btn-secondary";
+          btnUseBuiltin.id = `btn-builtin-${cat.id}`;
+          btnUseBuiltin.textContent = "기본 합성음 사용";
+          btnUseBuiltin.setAttribute("aria-label", `${cat.name} 효과음을 바딩이 기본 합성음으로 되돌리기`);
+          btnUseBuiltin.addEventListener("click", () => {
+            saveSoundSettings(
+              { sound_selection: { [cat.id]: "" } },
+              `${cat.name} 효과음을 바딩이 기본 합성음으로 되돌렸습니다.`
+            );
+          });
+
+          currentWrap.appendChild(currentBox);
+          currentWrap.appendChild(btnUseBuiltin);
+          headerDiv.appendChild(titleWrap);
+          headerDiv.appendChild(currentWrap);
+          section.appendChild(headerDiv);
+
+          const ul = document.createElement("ul");
+          ul.className = "sound-list";
+
+          cat.sounds.forEach((sound) => {
+            const li = document.createElement("li");
+            li.className = "sound-item";
+            li.id = `item-${sound.id}`;
+
+            const infoDiv = document.createElement("div");
+            infoDiv.className = "sound-info";
+
+            const titleRow = document.createElement("div");
+            titleRow.className = "sound-title-row";
+
+            const h3 = document.createElement("h3");
+            h3.className = "sound-title";
+            h3.textContent = `후보 ${sound.index}. ${sound.title}`;
+
+            const selectedBadge = document.createElement("span");
+            selectedBadge.className = "badge badge-selected";
+            selectedBadge.id = `badge-selected-${sound.id}`;
+            selectedBadge.textContent = "바딩이 적용 중";
+            selectedBadge.hidden = true;
+
+            const playingBadge = document.createElement("span");
+            playingBadge.className = "badge badge-playing";
+            playingBadge.id = `badge-playing-${sound.id}`;
+            playingBadge.textContent = "재생 중";
+            playingBadge.hidden = true;
+
+            titleRow.appendChild(h3);
+            titleRow.appendChild(selectedBadge);
+            titleRow.appendChild(playingBadge);
+
+            if (!sound.available) {
+              const missingBadge = document.createElement("span");
+              missingBadge.className = "badge badge-missing";
+              missingBadge.textContent = "파일 없음";
+              titleRow.appendChild(missingBadge);
+            }
+
+            const metaP = document.createElement("p");
+            metaP.className = "sound-meta";
+            metaP.textContent = sound.available
+              ? `${sound.file_name} · ${Number(sound.duration_sec || 0).toFixed(2)}초`
+              : `${sound.file_name} (현재 PC에서 파일을 찾지 못함)`;
+
+            const sDescP = document.createElement("p");
+            sDescP.className = "sound-desc";
+            sDescP.textContent = sound.description;
+
+            infoDiv.appendChild(titleRow);
+            infoDiv.appendChild(metaP);
+            infoDiv.appendChild(sDescP);
+
+            const actionsDiv = document.createElement("div");
+            actionsDiv.className = "sound-actions";
+
+            const previewBtn = document.createElement("button");
+            previewBtn.type = "button";
+            previewBtn.className = "btn-preview";
+            previewBtn.id = `btn-preview-${sound.id}`;
+            previewBtn.disabled = !sound.available;
+            previewBtn.setAttribute("aria-pressed", "false");
+            previewBtn.setAttribute(
+              "aria-label",
+              `${cat.name} 후보 ${sound.index} ${sound.title} 들어보기`
+            );
+            previewBtn.textContent = "들어보기";
+            previewBtn.addEventListener("click", () => {
+              playSound(sound.id);
+            });
+
+            const selectBtn = document.createElement("button");
+            selectBtn.type = "button";
+            selectBtn.className = "btn-select";
+            selectBtn.id = `btn-select-${sound.id}`;
+            selectBtn.disabled = !sound.available;
+            selectBtn.setAttribute("aria-pressed", "false");
+            selectBtn.setAttribute(
+              "aria-label",
+              `${cat.name} 효과음을 후보 ${sound.index} ${sound.title}으로 설정하기`
+            );
+            selectBtn.textContent = "설정하기";
+            selectBtn.addEventListener("click", () => {
+              saveSoundSettings(
+                { sound_selection: { [cat.id]: sound.file_name } },
+                `${cat.name} 효과음이 '${sound.title}'로 바딩이에 즉시 적용되었습니다.`
+              );
+            });
+
+            actionsDiv.appendChild(previewBtn);
+            actionsDiv.appendChild(selectBtn);
+
+            li.appendChild(infoDiv);
+            li.appendChild(actionsDiv);
+            ul.appendChild(li);
+          });
+
+          section.appendChild(ul);
+          els.categoriesContainer.appendChild(section);
+        });
+      }
+
+      function updatePlayingUI() {
+        soundById.forEach((sound) => {
+          const isPlaying = state.playingSoundId === sound.id;
+          const itemEl = document.getElementById(`item-${sound.id}`);
+          const previewBtn = document.getElementById(`btn-preview-${sound.id}`);
+          const playingBadge = document.getElementById(`badge-playing-${sound.id}`);
+
+          if (itemEl) itemEl.classList.toggle("is-playing", isPlaying);
+          if (playingBadge) playingBadge.hidden = !isPlaying;
+          if (previewBtn) {
+            previewBtn.setAttribute("aria-pressed", isPlaying ? "true" : "false");
+            previewBtn.textContent = isPlaying ? "중지" : "들어보기";
+            previewBtn.setAttribute(
+              "aria-label",
+              isPlaying
+                ? `${sound.categoryName} 후보 ${sound.index} ${sound.title} 재생 중지`
+                : `${sound.categoryName} 후보 ${sound.index} ${sound.title} 들어보기`
+            );
+          }
+        });
+      }
+
+      function updateSelectionUI() {
+        state.categories.forEach((cat) => {
+          const selectedSound = getSelectedSound(cat.id);
+          const hasCustom = Boolean(selectedSound);
+
+          const navTag = document.getElementById(`nav-status-${cat.id}`);
+          if (navTag) {
+            navTag.textContent = hasCustom ? "적용됨" : "기본 합성음";
+            navTag.classList.toggle("is-custom", hasCustom);
+          }
+
+          const currentBox = document.getElementById(`current-choice-${cat.id}`);
+          const currentVal = document.getElementById(`current-choice-value-${cat.id}`);
+          const builtinBtn = document.getElementById(`btn-builtin-${cat.id}`);
+          if (currentBox && currentVal) {
+            currentBox.classList.toggle("has-custom", hasCustom);
+            currentVal.textContent = hasCustom
+              ? `후보 ${selectedSound.index}. ${selectedSound.title}`
+              : "바딩이 기본 합성음";
+          }
+          if (builtinBtn) {
+            builtinBtn.disabled = !hasCustom;
+          }
+
+          cat.sounds.forEach((sound) => {
+            const isSelected = Boolean(selectedSound && selectedSound.id === sound.id);
+            const itemEl = document.getElementById(`item-${sound.id}`);
+            const selectBtn = document.getElementById(`btn-select-${sound.id}`);
+            const selectedBadge = document.getElementById(`badge-selected-${sound.id}`);
+
+            if (itemEl) itemEl.classList.toggle("is-selected", isSelected);
+            if (selectedBadge) selectedBadge.hidden = !isSelected;
+            if (selectBtn) {
+              selectBtn.setAttribute("aria-pressed", isSelected ? "true" : "false");
+              selectBtn.textContent = isSelected ? "적용됨 ✓" : "설정하기";
+              selectBtn.setAttribute(
+                "aria-label",
+                isSelected
+                  ? `${cat.name} 효과음으로 후보 ${sound.index} ${sound.title}이 현재 바딩이에 적용됨`
+                  : `${cat.name} 효과음을 후보 ${sound.index} ${sound.title}으로 설정하기`
+              );
+            }
+          });
+        });
+      }
+
+      function renderSummary() {
+        els.summaryTbody.innerHTML = "";
+        state.categories.forEach((cat) => {
+          const sound = getSelectedSound(cat.id);
+          const tr = document.createElement("tr");
+
+          const th = document.createElement("th");
+          th.scope = "row";
+          th.textContent = cat.name;
+
+          const tdTitle = document.createElement("td");
+          tdTitle.textContent = sound
+            ? `후보 ${sound.index}. ${sound.title} (${Number(sound.duration_sec || 0).toFixed(2)}초)`
+            : "바딩이 기본 합성음";
+
+          const tdFile = document.createElement("td");
+          tdFile.textContent = sound ? sound.file_name : "-";
+
+          const tdAction = document.createElement("td");
+          if (sound && sound.available) {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "btn-preview";
+            btn.textContent = "들어보기";
+            btn.setAttribute("aria-label", `적용된 ${cat.name} 효과음 ${sound.title} 들어보기`);
+            btn.addEventListener("click", () => {
+              playSound(sound.id, { forceRestart: true });
+            });
+            tdAction.appendChild(btn);
+          } else {
+            const link = document.createElement("a");
+            link.href = `#section-${cat.id}`;
+            link.textContent = "효과음 고르기";
+            tdAction.appendChild(link);
+          }
+
+          tr.appendChild(th);
+          tr.appendChild(tdTitle);
+          tr.appendChild(tdFile);
+          tr.appendChild(tdAction);
+          els.summaryTbody.appendChild(tr);
+        });
+      }
+
+      function playSelectedSequence() {
+        const queue = [];
+        state.categories.forEach((cat) => {
+          const s = getSelectedSound(cat.id);
+          if (s && s.available) {
+            queue.push(s);
+          }
+        });
+        if (queue.length === 0) {
+          showBanner("먼저 하나 이상의 상황에서 Windows 10 효과음을 설정해 주세요.", false);
+          return;
+        }
+
+        stopPlayback(true);
+        state.sequenceActive = true;
+        showBanner(`적용된 ${queue.length}개 Windows 10 효과음을 순서대로 재생합니다.`, false);
+
+        let idx = 0;
+        function playNext() {
+          if (!state.sequenceActive || idx >= queue.length) {
+            state.sequenceActive = false;
+            updatePlayingUI();
+            announce("순서대로 들어보기가 완료되었습니다.");
+            return;
+          }
+          const current = queue[idx++];
+          playSound(current.id, {
+            forceRestart: true,
+            inSequence: true,
+            silentAnnounce: true,
+            onEnded: () => {
+              if (!state.sequenceActive) return;
+              state.sequenceTimer = window.setTimeout(playNext, 600);
+            },
+          });
+        }
+        playNext();
+      }
+
+      async function init() {
+        try {
+          const { ok, data } = await apiJson("/api/sounds/catalog");
+          if (!ok || !data.ok) {
+            els.categoriesContainer.innerHTML = "<p>효과음 목록을 불러오지 못했습니다.</p>";
+            return;
+          }
+
+          state.categories = Array.isArray(data.categories) ? data.categories : [];
+          state.selection = Object.assign(
+            { working: "", waiting: "", error: "", completed: "" },
+            data.selection || {}
+          );
+          state.volume = typeof data.sound_volume === "number" ? data.sound_volume : 80;
+          state.soundEnabled = data.sound_enabled !== false;
+
+          soundById.clear();
+          soundByFileAndCat.clear();
+          categoryById.clear();
+
+          state.categories.forEach((cat) => {
+            categoryById.set(cat.id, cat);
+            (cat.sounds || []).forEach((sound, idx) => {
+              sound.categoryId = cat.id;
+              sound.categoryName = cat.name;
+              sound.index = idx + 1;
+              soundById.set(sound.id, sound);
+              soundByFileAndCat.set(`${cat.id}::${sound.file_name}`, sound);
+            });
+          });
+
+          els.chkSoundEnabled.checked = state.soundEnabled;
+          syncVolumeUI();
+          renderLayout();
+          updateSelectionUI();
+          renderSummary();
+        } catch (_err) {
+          els.categoriesContainer.innerHTML = "<p>바딩이 로컬 서버에 연결하지 못했습니다.</p>";
+        }
+      }
+
+      let volumeSaveTimer = null;
+      els.volumeControl.addEventListener("input", () => {
+        state.volume = Number(els.volumeControl.value);
+        syncVolumeUI();
+        window.clearTimeout(volumeSaveTimer);
+        volumeSaveTimer = window.setTimeout(() => {
+          saveSoundSettings({ sound_volume: state.volume }, "");
+        }, 250);
+      });
+
+      els.chkSoundEnabled.addEventListener("change", () => {
+        state.soundEnabled = Boolean(els.chkSoundEnabled.checked);
+        saveSoundSettings(
+          { sound_enabled: state.soundEnabled },
+          state.soundEnabled
+            ? "바딩이 상태 효과음을 켰습니다."
+            : "바딩이 상태 효과음을 껐습니다."
+        );
+      });
+
+      els.stopAllBtn.addEventListener("click", () => {
+        if (state.playingSoundId || state.sequenceActive) {
+          stopPlayback(false);
+        } else {
+          announce("현재 재생 중인 효과음이 없습니다.");
+        }
+      });
+
+      els.playSequenceBtn.addEventListener("click", playSelectedSequence);
+
+      els.resetAllBtn.addEventListener("click", () => {
+        const hasAny = Object.values(state.selection).some(Boolean);
+        if (!hasAny) {
+          showBanner("이미 모든 상황이 바딩이 기본 합성음으로 설정되어 있습니다.", false);
+          return;
+        }
+        if (!window.confirm("모든 상황의 효과음을 바딩이 기본 합성음으로 되돌릴까요?")) {
+          return;
+        }
+        stopPlayback(true);
+        saveSoundSettings(
+          { sound_selection: { working: "", waiting: "", error: "", completed: "" } },
+          "모든 효과음을 바딩이 기본 합성음으로 되돌렸습니다."
+        );
+      });
+
+      document.addEventListener("keydown", (ev) => {
+        if (ev.key === "Escape" && (state.playingSoundId || state.sequenceActive)) {
+          stopPlayback(false);
+        }
+      });
+
+      // 바딩이 서버 연결 유지용 heartbeat (이 창을 닫을 때 /closing은 보내지 않음)
+      window.setInterval(() => {
+        fetch("/heartbeat", { method: "POST" }).catch(() => {});
+      }, 20000);
+
+      init();
+    })();
+  </script>
+</body>
+</html>

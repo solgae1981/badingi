@@ -174,6 +174,22 @@ class AcpError(RuntimeError):
     """ACP 프로토콜 통신 또는 초기화 오류."""
 
 
+def _is_unsupported_mode_error(exc: BaseException) -> bool:
+    msg = str(exc or "").lower()
+    if not msg:
+        return False
+    return any(
+        token in msg
+        for token in (
+            "not available",
+            "sandbox",
+            "unsupported",
+            "unknown mode",
+            "invalid mode",
+        )
+    )
+
+
 class AcpSessionManager:
     """
     agy acp 프로세스를 관리하고 JSON-RPC 요청/알림/역방향 권한 요청을 처리합니다.
@@ -194,6 +210,8 @@ class AcpSessionManager:
         # 현재 유지 중인 세션 정보 (같은 폴더에서 '이전 대화 이어가기' 지원)
         self._session_id: Optional[str] = None
         self._session_workdir: Optional[str] = None
+        self._current_mode_id: Optional[str] = None
+        self._unsupported_modes: set[str] = set()
 
         # 현재 실행 중인 턴의 콜백
         self._turn_lock = threading.Lock()
@@ -217,6 +235,7 @@ class AcpSessionManager:
         with self._lock:
             self._session_id = None
             self._session_workdir = None
+            self._current_mode_id = None
 
     def _build_acp_cmd(self, agent_path: str) -> List[str]:
         if platform.system() == "Windows":
@@ -266,6 +285,8 @@ class AcpSessionManager:
             self._proc = proc
             self._agent_path = agent_path
             self._initialized = False
+            self._current_mode_id = None
+            self._unsupported_modes.clear()
             self._pending_rpc.clear()
             self._stderr_tail.clear()
 
@@ -528,22 +549,36 @@ class AcpSessionManager:
             with self._lock:
                 self._session_id = session_id
                 self._session_workdir = real_workdir
+                self._current_mode_id = None
         else:
             session_id = existing_sid or ""
 
         # 권한 모드 동기화: default -> "default", auto/auto_all -> "auto"
         # (auto_all은 바딩이 권한 콜백에서 자동 승인 처리하여 프로세스 재시작 없이 즉시 전환 가능)
         acp_mode_id = "default" if permission_mode == "default" else "auto"
-        try:
-            self.call_rpc(
-                "session/set_mode",
-                {"sessionId": session_id, "modeId": acp_mode_id},
-                timeout=10.0,
-                stop_event=stop_event,
+        with self._lock:
+            should_set_mode = (
+                acp_mode_id not in self._unsupported_modes
+                and self._current_mode_id != acp_mode_id
             )
-        except Exception as exc:
-            # 모드 전환 실패가 치명적이지 않도록 로그만 남기고 계속 진행
-            log_exception("ACP session/set_mode 경고", exc)
+        if should_set_mode:
+            try:
+                self.call_rpc(
+                    "session/set_mode",
+                    {"sessionId": session_id, "modeId": acp_mode_id},
+                    timeout=10.0,
+                    stop_event=stop_event,
+                )
+                with self._lock:
+                    self._current_mode_id = acp_mode_id
+            except Exception as exc:
+                if _is_unsupported_mode_error(exc):
+                    # 현재 OS 환경에서 미지원 모드로 확인되면 같은 프로세스에서는 재시도·error.log 누적 생략
+                    with self._lock:
+                        self._unsupported_modes.add(acp_mode_id)
+                else:
+                    # 예기치 못한 모드 전환 실패만 error.log에 기록하고 계속 진행
+                    log_exception("ACP session/set_mode 경고", exc)
 
         with self._turn_lock:
             self._on_update = on_update
@@ -585,6 +620,8 @@ class AcpSessionManager:
             self._initialized = False
             self._session_id = None
             self._session_workdir = None
+            self._current_mode_id = None
+            self._unsupported_modes.clear()
             pending = list(self._pending_rpc.values())
             self._pending_rpc.clear()
 

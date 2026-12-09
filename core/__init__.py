@@ -4,28 +4,74 @@
 """
 
 from .acp_client import AcpError, AcpSessionManager
+from .auto_verify import (
+    DEFAULT_AUTO_VERIFY_RETRIES,
+    build_verify_prompt,
+    collect_recent_error_logs,
+    normalize_auto_verify_retries,
+    parse_verify_verdict,
+)
 from .config import SettingsStore
 from .error_buffer import (
     analyze_error_output,
     check_environment,
+    detect_agent_auth_status,
     detect_agent_cli,
+    detect_agy_cli,
+    detect_gemini_cli,
+    detect_git,
+    detect_node_npm,
+    detect_powershell_execution_policy,
+    detect_system_python,
+    detect_winget,
+    get_embedded_python_path,
+    is_running_embedded_python,
     normalize_workdir,
+    refresh_windows_path,
 )
 from .logger import get_error_logger, log_exception
 from .runner import CommandRunner
+from .setup_manager import ALLOWED_SETUP_ACTIONS, SETUP_ACTION_SPECS, SetupManager
+from .sounds import get_sound_catalog, resolve_allowed_sound_path
 from .text_cleaner import clean_line_for_reader, decode_bytes_safe
+from .updater import UpdateManager, apply_update_from_zip, check_for_updates, get_local_version_info
 
 __all__ = [
     "AcpError",
     "AcpSessionManager",
+    "ALLOWED_SETUP_ACTIONS",
     "CommandRunner",
+    "DEFAULT_AUTO_VERIFY_RETRIES",
+    "SETUP_ACTION_SPECS",
     "SettingsStore",
+    "SetupManager",
+    "UpdateManager",
     "analyze_error_output",
+    "apply_update_from_zip",
+    "build_verify_prompt",
     "check_environment",
+    "check_for_updates",
     "clean_line_for_reader",
+    "collect_recent_error_logs",
     "decode_bytes_safe",
+    "detect_agent_auth_status",
     "detect_agent_cli",
+    "detect_agy_cli",
+    "detect_gemini_cli",
+    "detect_git",
+    "detect_node_npm",
+    "detect_powershell_execution_policy",
+    "detect_system_python",
+    "detect_winget",
+    "get_embedded_python_path",
     "get_error_logger",
+    "get_local_version_info",
+    "get_sound_catalog",
+    "is_running_embedded_python",
     "log_exception",
+    "normalize_auto_verify_retries",
     "normalize_workdir",
+    "parse_verify_verdict",
+    "refresh_windows_path",
+    "resolve_allowed_sound_path",
 ]

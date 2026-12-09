@@ -26,7 +26,24 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, Optional
 
-from core import CommandRunner, SettingsStore, check_environment, log_exception
+# 포터블 파이썬(Windows Embeddable Python) 실행 시에도 core 패키지를 안전하게 찾도록 경로 보강
+_SERVER_DIR = os.path.dirname(os.path.abspath(__file__))
+if _SERVER_DIR not in sys.path:
+    sys.path.insert(0, _SERVER_DIR)
+
+from core import (
+    CommandRunner,
+    DEFAULT_AUTO_VERIFY_RETRIES,
+    SettingsStore,
+    SetupManager,
+    UpdateManager,
+    check_environment,
+    get_sound_catalog,
+    log_exception,
+    normalize_auto_verify_retries,
+    refresh_windows_path,
+    resolve_allowed_sound_path,
+)
 from core.logger import install_excepthook
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -40,6 +57,8 @@ INACTIVITY_TIMEOUT_SECONDS = 180.0
 
 settings_store = SettingsStore()
 runner = CommandRunner()
+setup_manager = SetupManager(on_event=runner.broadcast_event)
+update_manager = UpdateManager(base_dir=BASE_DIR, on_event=runner.broadcast_event)
 
 _lifecycle_lock = threading.Lock()
 _server_start_time = time.monotonic()
@@ -61,6 +80,7 @@ def _graceful_shutdown(delay: float = 0.25) -> None:
         _shutdown_started = True
         srv = _server_instance
 
+    setup_manager.shutdown()
     runner.shutdown()
     runner.broadcast_shutdown()
 
@@ -99,8 +119,8 @@ def _monitor_auto_shutdown() -> None:
         time.sleep(1.0)
         if _disable_auto_shutdown:
             continue
-        if runner.is_running():
-            # 긴 작업 처리 중에는 절대 자동 종료하지 않도록 보호
+        if runner.is_running() or setup_manager.is_running() or update_manager.is_running():
+            # 긴 작업·환경 설치·업데이트 처리 중에는 절대 자동 종료하지 않도록 보호
             continue
         now = time.monotonic()
         should_exit = False
@@ -369,9 +389,43 @@ class BadingiRequestHandler(BaseHTTPRequestHandler):
                 self._serve_static("index.html")
                 return
 
+            if path == "/sounds":
+                _touch_client()
+                self._serve_static("sounds.html")
+                return
+
             if path.startswith("/static/"):
                 _touch_client()
                 self._serve_static(path[len("/static/"):])
+                return
+
+            if path == "/api/sounds/catalog":
+                _touch_client()
+                cfg = settings_store.load()
+                self._send_json({
+                    "ok": True,
+                    "categories": get_sound_catalog(),
+                    "selection": cfg.get("sound_selection") or {},
+                    "sound_volume": cfg.get("sound_volume", 80),
+                    "sound_enabled": cfg.get("sound_enabled", True),
+                })
+                return
+
+            if path.startswith("/api/sounds/file/"):
+                _touch_client()
+                raw_name = urllib.parse.unquote(path[len("/api/sounds/file/"):])
+                sound_path = resolve_allowed_sound_path(raw_name)
+                if not sound_path:
+                    self.send_error(HTTPStatus.NOT_FOUND)
+                    return
+                with open(sound_path, "rb") as fh:
+                    audio_data = fh.read()
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "audio/wav")
+                self.send_header("Content-Length", str(len(audio_data)))
+                self.send_header("Cache-Control", "private, max-age=3600")
+                self.end_headers()
+                self.wfile.write(audio_data)
                 return
 
             if path == "/api/state":
@@ -384,16 +438,28 @@ class BadingiRequestHandler(BaseHTTPRequestHandler):
                     "settings": cfg,
                     "env": env_info,
                     "runner": snapshot,
+                    "setup": setup_manager.get_snapshot(),
+                    "update": update_manager.get_snapshot(),
                 })
+                return
+
+            if path == "/api/update/check":
+                _touch_client()
+                result = update_manager.check()
+                result["update"] = update_manager.get_snapshot()
+                status = HTTPStatus.OK if result.get("ok") else HTTPStatus.BAD_REQUEST
+                self._send_json(result, status=status)
                 return
 
             if path == "/api/env-check":
                 _touch_client()
+                refresh_windows_path()
                 qs = urllib.parse.parse_qs(parsed.query)
                 workdir = qs.get("workdir", [settings_store.load().get("workdir", BASE_DIR)])[0]
                 self._send_json({
                     "ok": True,
                     "env": check_environment(workdir),
+                    "setup": setup_manager.get_snapshot(),
                 })
                 return
 
@@ -436,6 +502,7 @@ class BadingiRequestHandler(BaseHTTPRequestHandler):
 
             if path == "/api/settings":
                 saved = settings_store.save(body)
+                runner.broadcast_settings(saved)
                 self._send_json({"ok": True, "settings": saved})
                 return
 
@@ -460,6 +527,18 @@ class BadingiRequestHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/run":
+                if setup_manager.is_running():
+                    self._send_json(
+                        {"ok": False, "error": "환경 설치 작업이 진행 중입니다. 완료되거나 중단한 뒤 요청해 주세요."},
+                        status=HTTPStatus.BAD_REQUEST,
+                    )
+                    return
+                if update_manager.is_running():
+                    self._send_json(
+                        {"ok": False, "error": "바딩이 업데이트가 진행 중입니다. 완료된 뒤 요청해 주세요."},
+                        status=HTTPStatus.BAD_REQUEST,
+                    )
+                    return
                 cfg = settings_store.load()
                 mode = str(body.get("mode") or "gemini")
                 prompt = str(body.get("prompt") or "")
@@ -468,12 +547,23 @@ class BadingiRequestHandler(BaseHTTPRequestHandler):
                 permission_mode = str(
                     body.get("permission_mode") or cfg.get("permission_mode") or "auto"
                 )
+                auto_verify = bool(
+                    body.get("auto_verify_enabled", cfg.get("auto_verify_enabled", True))
+                )
+                auto_verify_max_retries = normalize_auto_verify_retries(
+                    body.get(
+                        "auto_verify_max_retries",
+                        cfg.get("auto_verify_max_retries", DEFAULT_AUTO_VERIFY_RETRIES),
+                    )
+                )
                 attachments = body.get("attachments") if isinstance(body.get("attachments"), list) else []
                 settings_store.save({
                     "workdir": workdir,
                     "mode": mode,
                     "resume_session": resume_session,
                     "permission_mode": permission_mode,
+                    "auto_verify_enabled": auto_verify,
+                    "auto_verify_max_retries": auto_verify_max_retries,
                 })
                 result = runner.start(
                     mode=mode,
@@ -482,6 +572,8 @@ class BadingiRequestHandler(BaseHTTPRequestHandler):
                     resume_session=resume_session,
                     permission_mode=permission_mode,
                     attachments=attachments,
+                    auto_verify=auto_verify,
+                    auto_verify_max_retries=auto_verify_max_retries,
                 )
                 if result.get("ok") and result.get("workdir"):
                     settings_store.save({"workdir": result["workdir"]})
@@ -510,6 +602,43 @@ class BadingiRequestHandler(BaseHTTPRequestHandler):
             if path == "/api/clear-log":
                 runner.clear_logs()
                 self._send_json({"ok": True})
+                return
+
+            if path == "/api/setup/run":
+                if runner.is_running():
+                    self._send_json(
+                        {"ok": False, "error": "AI 작업이 실행 중일 때는 환경 설치를 시작할 수 없습니다."},
+                        status=HTTPStatus.BAD_REQUEST,
+                    )
+                    return
+                if update_manager.is_running():
+                    self._send_json(
+                        {"ok": False, "error": "업데이트가 진행 중일 때는 환경 설치를 시작할 수 없습니다."},
+                        status=HTTPStatus.BAD_REQUEST,
+                    )
+                    return
+                action_id = str(body.get("action_id") or "")
+                workdir = str(body.get("workdir") or settings_store.load().get("workdir") or BASE_DIR)
+                result = setup_manager.start(action_id=action_id, workdir=workdir)
+                status = HTTPStatus.OK if result.get("ok") else HTTPStatus.BAD_REQUEST
+                self._send_json(result, status=status)
+                return
+
+            if path == "/api/setup/stop":
+                result = setup_manager.stop()
+                self._send_json(result)
+                return
+
+            if path == "/api/update/apply":
+                if runner.is_running() or setup_manager.is_running():
+                    self._send_json(
+                        {"ok": False, "error": "실행 중인 작업이나 환경 설치가 끝난 뒤 업데이트를 진행해 주세요."},
+                        status=HTTPStatus.BAD_REQUEST,
+                    )
+                    return
+                result = update_manager.start_update()
+                status = HTTPStatus.OK if result.get("ok") else HTTPStatus.BAD_REQUEST
+                self._send_json(result, status=status)
                 return
 
             self.send_error(HTTPStatus.NOT_FOUND)
@@ -573,6 +702,7 @@ def main() -> None:
     except KeyboardInterrupt:
         pass
     finally:
+        setup_manager.shutdown()
         runner.shutdown()
         server.server_close()
 

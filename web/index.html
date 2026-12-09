@@ -61,6 +61,20 @@
             <option value="auto_all">전면개방 (권한 도구 자동 허용, 선택 질문은 확인)</option>
           </select>
         </div>
+        <div class="option-item" role="presentation" data-check-target="chk-auto-verify">
+          <input type="checkbox" id="chk-auto-verify" aria-label="코딩 후 자동 테스트 및 오류 수정" checked>
+          <span aria-hidden="true">코딩 후 자동 테스트·오류 수정</span>
+        </div>
+        <div class="option-select-wrap" role="presentation">
+          <span class="option-label" aria-hidden="true" data-focus-target="select-auto-verify-retries">자동 수정 최대 횟수</span>
+          <select id="select-auto-verify-retries" class="select-input" aria-label="자동 수정 최대 횟수">
+            <option value="1">1회</option>
+            <option value="2" selected>2회 (권장)</option>
+            <option value="3">3회</option>
+            <option value="4">4회</option>
+            <option value="5">5회</option>
+          </select>
+        </div>
         <button type="button" id="btn-reset-session" class="btn btn-small">새 대화 시작</button>
       </div>
 
@@ -73,14 +87,41 @@
           <input type="checkbox" id="chk-sound" aria-label="상태 효과음" checked>
           <span aria-hidden="true">상태 효과음</span>
         </div>
+        <button type="button" id="btn-open-sounds" class="btn btn-secondary">효과음 선택·미리듣기</button>
         <button type="button" id="btn-env-check" class="btn btn-secondary">환경 체크</button>
+        <button type="button" id="btn-update-check" class="btn btn-secondary">최신 버전 확인</button>
       </div>
 
       <div id="env-panel" class="sub-panel panel-info" hidden>
         <h3 id="env-panel-title" class="sub-panel-title" tabindex="-1">환경 체크 결과</h3>
-        <ul id="env-list" class="plain-list"></ul>
+        <p id="env-summary" class="env-summary"></p>
+        <ul id="env-list" class="env-list"></ul>
+        <div id="setup-progress-wrap" class="setup-progress-wrap" hidden>
+          <p id="setup-status-message" class="setup-status-text" role="status" aria-live="polite"></p>
+          <textarea
+            id="setup-log-output"
+            class="log-output setup-log-output"
+            rows="5"
+            readonly
+            aria-label="환경 설치 진행 로그"
+          ></textarea>
+          <div class="action-row" role="presentation">
+            <button type="button" id="btn-setup-stop" class="btn btn-small btn-warning" disabled>설치 중단</button>
+          </div>
+        </div>
         <div class="panel-footer" role="presentation">
+          <button type="button" id="btn-env-refresh" class="btn btn-small">다시 점검</button>
           <button type="button" id="btn-env-close" class="btn btn-small">환경 체크 닫기</button>
+        </div>
+      </div>
+
+      <div id="update-panel" class="sub-panel panel-info" hidden>
+        <h3 id="update-panel-title" class="sub-panel-title" tabindex="-1">바딩이 업데이트</h3>
+        <p id="update-status-message" class="update-status-text" role="status" aria-live="polite"></p>
+        <p id="update-detail" class="help-text"></p>
+        <div class="panel-footer" role="presentation">
+          <button type="button" id="btn-update-apply" class="btn btn-small btn-primary" hidden>지금 업데이트</button>
+          <button type="button" id="btn-update-close" class="btn btn-small">업데이트 창 닫기</button>
         </div>
       </div>
 
@@ -154,7 +195,7 @@
     </div>
 
     <div class="panel" role="presentation">
-      <h2 class="section-heading">요청 및 답변 입력</h2>
+      <h2 class="section-heading">사용자 프롬프트</h2>
       <div class="field-row" role="presentation">
         <span class="field-label" aria-hidden="true" data-focus-target="input-prompt">프롬프트 또는 답변 입력</span>
         <textarea
@@ -178,7 +219,7 @@
     </div>
 
     <div id="interaction-panel" class="panel panel-interaction" hidden>
-      <h2 id="interaction-title" class="panel-title" tabindex="-1">선택 응답 요청</h2>
+      <h2 id="interaction-title" class="panel-title" tabindex="-1">사용자 판단 요청</h2>
       <p id="interaction-summary" class="interaction-summary"></p>
       <pre id="interaction-detail" class="interaction-detail" hidden></pre>
       <p id="interaction-hint" class="help-text">번호 버튼을 누르거나 숫자 키(1~9)로 바로 선택할 수 있습니다.</p>
@@ -192,20 +233,37 @@
     </div>
 
     <div class="panel" role="presentation">
-      <div class="log-header" role="presentation">
-        <h2 class="section-heading">대화 및 보고</h2>
-        <div class="log-controls" role="presentation">
-          <button type="button" id="btn-copy-chat" class="btn btn-small">대화 복사</button>
-          <button type="button" id="btn-clear-log" class="btn btn-small">대화 지우기</button>
+      <h2 class="section-heading">에이전트 메시지</h2>
+      <div id="chat-output" class="chat-output">
+        <p class="chat-placeholder">가장 최근 작업에 대한 답변이 여기에 표시됩니다.</p>
+      </div>
+      <div class="action-row" role="presentation">
+        <button type="button" id="btn-copy-chat" class="btn btn-small">최신 답변 복사</button>
+        <button
+          type="button"
+          id="btn-history-toggle"
+          class="btn btn-small"
+          aria-expanded="false"
+          aria-controls="chat-history-panel"
+        >지난 대화 보기</button>
+        <button type="button" id="btn-clear-log" class="btn btn-small">대화 지우기</button>
+      </div>
+
+      <div id="chat-history-panel" class="sub-panel panel-history" hidden>
+        <h3 id="chat-history-title" class="sub-panel-title" tabindex="-1">지난 대화</h3>
+        <div
+          id="chat-history-output"
+          class="chat-history-output"
+          role="region"
+          aria-label="지난 대화 내용"
+        >
+          <p class="chat-placeholder">아직 쌓인 지난 대화가 없습니다.</p>
+        </div>
+        <div class="panel-footer" role="presentation">
+          <button type="button" id="btn-copy-history" class="btn btn-small">지난 대화 복사</button>
+          <button type="button" id="btn-history-close" class="btn btn-small">지난 대화 닫기</button>
         </div>
       </div>
-      <textarea
-        id="chat-output"
-        class="chat-output"
-        rows="14"
-        readonly
-        aria-label="대화 및 보고 내용"
-      ></textarea>
     </div>
 
     <div class="detail-log-section" role="presentation">

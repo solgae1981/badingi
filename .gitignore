@@ -7,7 +7,10 @@ __pycache__/
 # Runtime & local state
 error.log
 badingi_settings.json
+.badingi_release_commit
 backup/
+runtime/
+dist/
 
 # macOS specific files (excluded when syncing to Windows)
 .DS_Store

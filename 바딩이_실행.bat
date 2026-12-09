@@ -1,5 +1,5 @@
 @echo off
-chcp 65001 >nul
+chcp 949 >nul
 cd /d "%~dp0"
 if exist "%~dp0runtime\python\pythonw.exe" (
     start "" /b "%~dp0runtime\python\pythonw.exe" "%~dp0server.py" --open
@@ -19,5 +19,5 @@ if %errorlevel%==0 (
     start "" /b python "%~dp0server.py" --open
     exit /b 0
 )
-echo íŒŒì´ì¬ì„ ì°¾ì§€ ëª»í–ˆìŠµë‹ˆë‹¤. í¬í„°ë¸” íŒŒì´ì¬(runtime\python) í¬í•¨ ë°°í¬ë³¸ì„ ì‚¬ìš©í•˜ê±°ë‚˜ íŒŒì´ì¬(3.9 ì´ìƒ)ì„ ì„¤ì¹˜í•œ ë’¤ ë‹¤ì‹œ ì‹¤í–‰í•´ ì£¼ì„¸ìš”.
+echo ÆÄÀÌ½ãÀ» Ã£Áö ¸øÇß½À´Ï´Ù. Æ÷ÅÍºí ÆÄÀÌ½ã(runtime\python) Æ÷ÇÔ ¹èÆ÷º»À» »ç¿ëÇÏ°Å³ª ÆÄÀÌ½ã(3.9 ÀÌ»ó)À» ¼³Ä¡ÇÑ µÚ ´Ù½Ã ½ÇÇàÇØ ÁÖ¼¼¿ä.
 pause

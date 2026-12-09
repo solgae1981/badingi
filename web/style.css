@@ -57,6 +57,23 @@ h1 {
   line-height: 1.25;
 }
 
+.app-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.brand-mark {
+  height: 0.95em;
+  width: auto;
+  display: block;
+  flex-shrink: 0;
+  opacity: 0.8;
+  transform: translateY(1px);
+  user-select: none;
+  pointer-events: none;
+}
+
 .subtitle {
   margin: 4px 0 0;
   color: var(--muted);
@@ -355,28 +372,112 @@ h1 {
   margin: 8px 0;
 }
 
-.option-select-wrap {
+.picker-wrap {
+  position: relative;
   display: inline-flex;
-  flex-wrap: wrap;
+  flex-direction: column;
+}
+
+.picker-trigger {
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
-}
-
-.option-label {
-  font-weight: 600;
-  font-size: 0.94rem;
-  cursor: pointer;
-}
-
-.select-input {
-  min-height: 36px;
-  padding: 6px 10px;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 38px;
+  padding: 6px 12px;
   font-family: inherit;
   font-size: 0.94rem;
+  font-weight: 600;
   color: var(--text);
   background: #ffffff;
   border: 1.5px solid #9aa6b8;
   border-radius: 8px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.picker-trigger::after {
+  content: "";
+  display: inline-block;
+  width: 0;
+  height: 0;
+  border-left: 5px solid transparent;
+  border-right: 5px solid transparent;
+  border-top: 6px solid #334155;
+  flex-shrink: 0;
+  transition: transform 0.14s ease;
+}
+
+.picker-trigger[aria-expanded="true"]::after {
+  transform: rotate(180deg);
+}
+
+.picker-trigger:hover:not(:disabled) {
+  background: #f3f7ff;
+  border-color: var(--primary);
+}
+
+.picker-trigger:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.picker-panel {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 100%;
+  width: max-content;
+  max-width: min(440px, calc(100vw - 48px));
+  padding: 6px;
+  background: #ffffff;
+  border: 1.5px solid #8ab4f8;
+  border-radius: 8px;
+  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.14);
+}
+
+.picker-panel-compact {
+  min-width: 180px;
+}
+
+.picker-option {
+  display: block;
+  width: 100%;
+  padding: 8px 10px;
+  font-family: inherit;
+  font-size: 0.93rem;
+  line-height: 1.45;
+  color: var(--text);
+  background: #ffffff;
+  border: 1px solid transparent;
+  border-left: 4px solid transparent;
+  border-radius: 6px;
+  text-align: left;
+  cursor: pointer;
+  white-space: normal;
+}
+
+.picker-option:hover:not(:disabled) {
+  background: #f1f5f9;
+  border-color: #cbd5e1;
+  border-left-color: #94a3b8;
+}
+
+.picker-option.is-selected {
+  background: var(--info-bg);
+  color: #0e3f99;
+  font-weight: 700;
+  border-color: #b8d3fb;
+  border-left-color: var(--primary);
+}
+
+.picker-option:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .option-item {

@@ -55,9 +55,11 @@
     modeHelp: document.getElementById("mode-help"),
     geminiOptions: document.getElementById("gemini-options"),
     chkResume: document.getElementById("chk-resume"),
-    selectPermissionMode: document.getElementById("select-permission-mode"),
+    btnPermissionMode: document.getElementById("btn-permission-mode"),
+    permissionModePanel: document.getElementById("permission-mode-panel"),
     chkAutoVerify: document.getElementById("chk-auto-verify"),
-    selectAutoVerifyRetries: document.getElementById("select-auto-verify-retries"),
+    btnAutoVerifyRetries: document.getElementById("btn-auto-verify-retries"),
+    autoVerifyRetriesPanel: document.getElementById("auto-verify-retries-panel"),
     chkAnnounce: document.getElementById("chk-announce"),
     chkSound: document.getElementById("chk-sound"),
     btnOpenSounds: document.getElementById("btn-open-sounds"),
@@ -129,6 +131,9 @@
   let activeInteraction = null;
   let chatTurns = [];
   let isHistoryOpen = false;
+  const disclosurePickers = [];
+  let permissionPicker = null;
+  let autoVerifyRetriesPicker = null;
 
   // 저작권 없는 순수 Web Audio API 합성 상태 효과음
   function getAudioContext() {
@@ -389,9 +394,137 @@
     return Math.max(1, Math.min(5, n));
   }
 
+  function closeAllPickers(exceptPicker, shouldFocus) {
+    for (const picker of disclosurePickers) {
+      if (picker && picker !== exceptPicker && picker.isOpen()) {
+        picker.setOpen(false, Boolean(shouldFocus));
+      }
+    }
+  }
+
+  function createDisclosurePicker(config) {
+    const trigger = config.trigger;
+    const panel = config.panel;
+    const prefixLabel = config.prefixLabel;
+    const onSelect = config.onSelect;
+    if (!trigger || !panel) return null;
+
+    const options = Array.from(panel.querySelectorAll(".picker-option"));
+    let currentValue = String(config.initialValue || "");
+
+    function findOption(val) {
+      return options.find((btn) => btn.getAttribute("data-value") === String(val)) || options[0] || null;
+    }
+
+    function setValue(val) {
+      const matched = findOption(val);
+      if (!matched) return;
+      currentValue = String(matched.getAttribute("data-value") || "");
+      const shortLabel = matched.getAttribute("data-short-label") || matched.textContent.trim();
+      trigger.textContent = `${prefixLabel}: ${shortLabel}`;
+      for (const btn of options) {
+        const selected = btn === matched;
+        btn.classList.toggle("is-selected", selected);
+        btn.setAttribute("aria-pressed", selected ? "true" : "false");
+      }
+    }
+
+    function isOpen() {
+      return !panel.hidden;
+    }
+
+    function setOpen(open, shouldFocus) {
+      const willOpen = Boolean(open) && !trigger.disabled;
+      if (willOpen) {
+        closeAllPickers(api, false);
+      }
+      panel.hidden = !willOpen;
+      trigger.setAttribute("aria-expanded", willOpen ? "true" : "false");
+      if (willOpen && shouldFocus) {
+        const activeBtn = findOption(currentValue);
+        if (activeBtn) activeBtn.focus();
+      } else if (!willOpen && shouldFocus) {
+        trigger.focus();
+      }
+    }
+
+    function setDisabled(disabled) {
+      const flag = Boolean(disabled);
+      trigger.disabled = flag;
+      for (const btn of options) {
+        btn.disabled = flag;
+      }
+      if (flag && isOpen()) {
+        setOpen(false, false);
+      }
+    }
+
+    trigger.addEventListener("click", () => {
+      setOpen(!isOpen(), true);
+    });
+
+    trigger.addEventListener("keydown", (ev) => {
+      if (ev.key === "ArrowDown" && !isOpen()) {
+        ev.preventDefault();
+        setOpen(true, true);
+      } else if (ev.key === "Escape" && isOpen()) {
+        ev.preventDefault();
+        setOpen(false, true);
+      }
+    });
+
+    panel.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        setOpen(false, true);
+        return;
+      }
+      const idx = options.indexOf(document.activeElement);
+      if (idx === -1) return;
+      if (ev.key === "ArrowDown") {
+        ev.preventDefault();
+        options[(idx + 1) % options.length].focus();
+      } else if (ev.key === "ArrowUp") {
+        ev.preventDefault();
+        options[(idx - 1 + options.length) % options.length].focus();
+      } else if (ev.key === "Home") {
+        ev.preventDefault();
+        options[0].focus();
+      } else if (ev.key === "End") {
+        ev.preventDefault();
+        options[options.length - 1].focus();
+      }
+    });
+
+    for (const btn of options) {
+      btn.addEventListener("click", () => {
+        const nextVal = String(btn.getAttribute("data-value") || "");
+        const shortLabel = btn.getAttribute("data-short-label") || btn.textContent.trim();
+        setValue(nextVal);
+        setOpen(false, true);
+        if (typeof onSelect === "function") {
+          onSelect(nextVal, shortLabel);
+        }
+      });
+    }
+
+    const api = {
+      getValue: () => currentValue,
+      setValue,
+      isOpen,
+      setOpen,
+      setDisabled,
+      contains: (node) => trigger.contains(node) || panel.contains(node),
+    };
+
+    setValue(currentValue);
+    disclosurePickers.push(api);
+    return api;
+  }
+
   function syncAutoVerifyControls() {
-    if (!els.selectAutoVerifyRetries || !els.chkAutoVerify) return;
-    els.selectAutoVerifyRetries.disabled = isShuttingDown || !els.chkAutoVerify.checked;
+    if (!autoVerifyRetriesPicker || !els.chkAutoVerify) return;
+    autoVerifyRetriesPicker.setDisabled(isShuttingDown || !els.chkAutoVerify.checked);
   }
 
   function getSelectedMode() {
@@ -408,10 +541,16 @@
     els.modeHelp.textContent = MODE_HELP[valid];
     els.inputPrompt.placeholder = MODE_PLACEHOLDER[valid];
     els.geminiOptions.hidden = valid !== "gemini";
+    if (valid !== "gemini") {
+      closeAllPickers(null, false);
+    }
     els.btnRun.textContent = valid === "shell" ? "실행" : "전송";
   }
 
   function setSettingsOpen(open, shouldFocus) {
+    if (!open) {
+      closeAllPickers(null, false);
+    }
     els.settingsPanel.hidden = !open;
     els.btnSettingsToggle.setAttribute("aria-expanded", open ? "true" : "false");
     if (open && shouldFocus && els.settingsPanelTitle) {
@@ -1211,14 +1350,14 @@
 
       els.inputWorkdir.value = cfg.workdir || "";
       els.chkResume.checked = cfg.resume_session !== false;
-      if (els.selectPermissionMode) {
-        els.selectPermissionMode.value = normalizePermissionValue(cfg.permission_mode);
+      if (permissionPicker) {
+        permissionPicker.setValue(normalizePermissionValue(cfg.permission_mode));
       }
       if (els.chkAutoVerify) {
         els.chkAutoVerify.checked = cfg.auto_verify_enabled !== false;
       }
-      if (els.selectAutoVerifyRetries) {
-        els.selectAutoVerifyRetries.value = String(normalizeAutoVerifyRetries(cfg.auto_verify_max_retries));
+      if (autoVerifyRetriesPicker) {
+        autoVerifyRetriesPicker.setValue(String(normalizeAutoVerifyRetries(cfg.auto_verify_max_retries)));
       }
       syncAutoVerifyControls();
       els.chkAnnounce.checked = cfg.announce_lines !== false;
@@ -1342,7 +1481,14 @@
           }
           renderUpdateState(msg.update || null, true);
         } else if (msg.type === "settings_updated") {
-          applySoundSettings(msg.settings);
+          const updated = msg.settings || {};
+          applySoundSettings(updated);
+          if (permissionPicker && typeof updated.permission_mode === "string") {
+            permissionPicker.setValue(normalizePermissionValue(updated.permission_mode));
+          }
+          if (autoVerifyRetriesPicker && updated.auto_verify_max_retries !== undefined) {
+            autoVerifyRetriesPicker.setValue(String(normalizeAutoVerifyRetries(updated.auto_verify_max_retries)));
+          }
         } else if (msg.type === "shutdown") {
           enterShutdownState(msg.message);
         }
@@ -1364,10 +1510,10 @@
     const workdir = els.inputWorkdir.value.trim();
     const mode = getSelectedMode();
     const resumeSession = Boolean(els.chkResume.checked);
-    const permissionMode = (els.selectPermissionMode && els.selectPermissionMode.value) || "auto";
+    const permissionMode = (permissionPicker && permissionPicker.getValue()) || "auto";
     const autoVerifyEnabled = els.chkAutoVerify ? Boolean(els.chkAutoVerify.checked) : true;
-    const autoVerifyMaxRetries = els.selectAutoVerifyRetries
-      ? normalizeAutoVerifyRetries(els.selectAutoVerifyRetries.value)
+    const autoVerifyMaxRetries = autoVerifyRetriesPicker
+      ? normalizeAutoVerifyRetries(autoVerifyRetriesPicker.getValue())
       : 2;
 
     if (!prompt) {
@@ -1720,9 +1866,7 @@
       els.btnShutdown,
       els.inputWorkdir,
       els.inputPrompt,
-      els.selectPermissionMode,
       els.chkAutoVerify,
-      els.selectAutoVerifyRetries,
       els.chkResume,
       els.chkAnnounce,
       els.chkSound,
@@ -1732,6 +1876,9 @@
     ];
     for (const ctrl of controlsToDisable) {
       if (ctrl) ctrl.disabled = true;
+    }
+    for (const picker of disclosurePickers) {
+      if (picker) picker.setDisabled(true);
     }
   }
 
@@ -1862,25 +2009,41 @@
       saveSettings({ resume_session: Boolean(els.chkResume.checked) });
     });
 
-    if (els.selectPermissionMode) {
-      els.selectPermissionMode.addEventListener("change", () => {
-        saveSettings({ permission_mode: els.selectPermissionMode.value });
-      });
-    }
+    permissionPicker = createDisclosurePicker({
+      trigger: els.btnPermissionMode,
+      panel: els.permissionModePanel,
+      prefixLabel: "권한 수준",
+      initialValue: "auto",
+      onSelect: (value, shortLabel) => {
+        saveSettings({ permission_mode: normalizePermissionValue(value) });
+        announceOnce(`권한 수준을 ${shortLabel}으로 변경했습니다.`);
+      },
+    });
+
+    autoVerifyRetriesPicker = createDisclosurePicker({
+      trigger: els.btnAutoVerifyRetries,
+      panel: els.autoVerifyRetriesPanel,
+      prefixLabel: "자동 수정 최대 횟수",
+      initialValue: "2",
+      onSelect: (value, shortLabel) => {
+        saveSettings({ auto_verify_max_retries: normalizeAutoVerifyRetries(value) });
+        announceOnce(`자동 수정 최대 횟수를 ${shortLabel}로 변경했습니다.`);
+      },
+    });
+
+    document.addEventListener("click", (ev) => {
+      for (const picker of disclosurePickers) {
+        if (picker && picker.isOpen() && !picker.contains(ev.target)) {
+          picker.setOpen(false, false);
+        }
+      }
+    });
 
     if (els.chkAutoVerify) {
       els.chkAutoVerify.addEventListener("change", () => {
         const enabled = Boolean(els.chkAutoVerify.checked);
         syncAutoVerifyControls();
         saveSettings({ auto_verify_enabled: enabled });
-      });
-    }
-
-    if (els.selectAutoVerifyRetries) {
-      els.selectAutoVerifyRetries.addEventListener("change", () => {
-        saveSettings({
-          auto_verify_max_retries: normalizeAutoVerifyRetries(els.selectAutoVerifyRetries.value),
-        });
       });
     }
 

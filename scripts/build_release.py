@@ -48,6 +48,7 @@ EXCLUDED_FILES = {
     ".ds_store",
     ".gitignore",
     "개발노트.txt",
+    "윈도우 바딩이 개발노트.txt",
     "단계별 작업 계획서.txt",
     "바딩이 개발계획서.txt",
     "바딩이_배포패키지_만들기.bat",

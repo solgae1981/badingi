@@ -174,6 +174,47 @@ class AcpError(RuntimeError):
     """ACP 프로토콜 통신 또는 초기화 오류."""
 
 
+def _extract_available_modes(session_new_result: Any) -> tuple[Optional[str], List[str]]:
+    """session/new 응답에서 현재 모드 ID와 지원 모드 목록을 추출합니다."""
+    if not isinstance(session_new_result, dict):
+        return None, []
+    modes_obj = session_new_result.get("modes")
+    if not isinstance(modes_obj, dict):
+        return None, []
+    current_raw = modes_obj.get("currentModeId")
+    current_id = str(current_raw).strip() if isinstance(current_raw, str) and current_raw.strip() else None
+    available: List[str] = []
+    raw_list = modes_obj.get("availableModes")
+    if isinstance(raw_list, list):
+        for item in raw_list:
+            if isinstance(item, dict):
+                mid = str(item.get("id") or "").strip()
+                if mid and mid not in available:
+                    available.append(mid)
+            elif isinstance(item, str) and item.strip():
+                mid = item.strip()
+                if mid not in available:
+                    available.append(mid)
+    return current_id, available
+
+
+def resolve_acp_mode_candidates(
+    permission_mode: str,
+    available_modes: Optional[List[str]] = None,
+) -> List[str]:
+    """
+    바딩이 권한 수준(default/auto/auto_all)을 현재 OS의 agy acp가 지원하는 모드 우선순위로 매핑합니다.
+    - default: ["default"]
+    - auto / auto_all: macOS 등에서는 "auto" 우선, Windows처럼 "auto" 미지원 환경에서는 "accept-edits"로 자동 대체
+    """
+    preferred = ["default"] if permission_mode == "default" else ["auto", "accept-edits"]
+    if available_modes:
+        filtered = [m for m in preferred if m in available_modes]
+        if filtered:
+            return filtered
+    return preferred
+
+
 def _is_unsupported_mode_error(exc: BaseException) -> bool:
     msg = str(exc or "").lower()
     if not msg:
@@ -211,6 +252,7 @@ class AcpSessionManager:
         self._session_id: Optional[str] = None
         self._session_workdir: Optional[str] = None
         self._current_mode_id: Optional[str] = None
+        self._available_modes: List[str] = []
         self._unsupported_modes: set[str] = set()
 
         # 현재 실행 중인 턴의 콜백
@@ -229,6 +271,8 @@ class AcpSessionManager:
                 "session_id": self._session_id,
                 "workdir": self._session_workdir,
                 "alive": self._proc is not None and self._proc.poll() is None,
+                "active_mode": self._current_mode_id,
+                "available_modes": list(self._available_modes),
             }
 
     def reset_session(self) -> None:
@@ -236,6 +280,7 @@ class AcpSessionManager:
             self._session_id = None
             self._session_workdir = None
             self._current_mode_id = None
+            self._available_modes = []
 
     def _build_acp_cmd(self, agent_path: str) -> List[str]:
         if platform.system() == "Windows":
@@ -286,6 +331,7 @@ class AcpSessionManager:
             self._agent_path = agent_path
             self._initialized = False
             self._current_mode_id = None
+            self._available_modes = []
             self._unsupported_modes.clear()
             self._pending_rpc.clear()
             self._stderr_tail.clear()
@@ -546,22 +592,30 @@ class AcpSessionManager:
             session_id = str(res.get("sessionId") or "").strip()
             if not session_id:
                 raise AcpError("ACP 세션 ID를 생성하지 못했습니다.")
+            initial_mode_id, avail_modes = _extract_available_modes(res)
             with self._lock:
                 self._session_id = session_id
                 self._session_workdir = real_workdir
-                self._current_mode_id = None
+                self._current_mode_id = initial_mode_id
+                self._available_modes = avail_modes
         else:
             session_id = existing_sid or ""
 
-        # 권한 모드 동기화: default -> "default", auto/auto_all -> "auto"
-        # (auto_all은 바딩이 권한 콜백에서 자동 승인 처리하여 프로세스 재시작 없이 즉시 전환 가능)
-        acp_mode_id = "default" if permission_mode == "default" else "auto"
+        # 권한 모드 동기화:
+        # - default -> "default"
+        # - auto / auto_all -> "auto" 지원 환경(macOS 등)은 "auto", Windows처럼 미지원이면 "accept-edits"로 자동 대체
+        #   (추가로 부분개방 안전 명령 허용 및 전면개방 자동 승인은 바딩이 권한 콜백에서 처리)
         with self._lock:
-            should_set_mode = (
-                acp_mode_id not in self._unsupported_modes
-                and self._current_mode_id != acp_mode_id
-            )
-        if should_set_mode:
+            known_modes = list(self._available_modes)
+            current_mode = self._current_mode_id
+            unsupported_snapshot = set(self._unsupported_modes)
+
+        candidates = resolve_acp_mode_candidates(permission_mode, known_modes)
+        for acp_mode_id in candidates:
+            if acp_mode_id in unsupported_snapshot:
+                continue
+            if current_mode == acp_mode_id:
+                break
             try:
                 self.call_rpc(
                     "session/set_mode",
@@ -571,14 +625,18 @@ class AcpSessionManager:
                 )
                 with self._lock:
                     self._current_mode_id = acp_mode_id
+                break
             except Exception as exc:
                 if _is_unsupported_mode_error(exc):
-                    # 현재 OS 환경에서 미지원 모드로 확인되면 같은 프로세스에서는 재시도·error.log 누적 생략
+                    # 현재 OS 환경에서 미지원 모드로 확인되면 같은 프로세스에서는 재시도·error.log 누적 생략하고 다음 후보 시도
                     with self._lock:
                         self._unsupported_modes.add(acp_mode_id)
+                    unsupported_snapshot.add(acp_mode_id)
+                    continue
                 else:
                     # 예기치 못한 모드 전환 실패만 error.log에 기록하고 계속 진행
                     log_exception("ACP session/set_mode 경고", exc)
+                    break
 
         with self._turn_lock:
             self._on_update = on_update
@@ -594,10 +652,13 @@ class AcpSessionManager:
                 timeout=None,
                 stop_event=stop_event,
             )
+            with self._lock:
+                active_mode = self._current_mode_id
             return {
                 "session_id": session_id,
                 "stop_reason": result.get("stopReason", "end_turn"),
                 "usage": result.get("usage"),
+                "acp_mode": active_mode,
             }
         finally:
             with self._turn_lock:
@@ -621,6 +682,7 @@ class AcpSessionManager:
             self._session_id = None
             self._session_workdir = None
             self._current_mode_id = None
+            self._available_modes = []
             self._unsupported_modes.clear()
             pending = list(self._pending_rpc.values())
             self._pending_rpc.clear()

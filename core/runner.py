@@ -51,6 +51,10 @@ from .error_buffer import (
     normalize_workdir,
 )
 from .logger import log_exception
+from .permission_policy import (
+    evaluate_partial_auto_permission,
+    pick_allow_option_id,
+)
 from .text_cleaner import clean_line_for_reader, decode_bytes_safe
 
 MAX_LOG_LINES = 2000
@@ -138,6 +142,9 @@ def build_permission_flags(agent_kind: str, permission_mode: str) -> List[str]:
         if mode == "auto_all":
             return ["--dangerously-skip-permissions"]
         if mode == "auto":
+            # Windows agy CLI는 auto(OS 샌드박스) 미지원이므로 accept-edits로 맞춤
+            if platform.system() == "Windows":
+                return ["--mode", "accept-edits"]
             return ["--mode", "auto"]
         return []
 
@@ -1076,14 +1083,27 @@ class CommandRunner:
 
             # 전면개방 모드: 일반 권한 승인만 자동 허용 (객관식 질문 선택은 사용자에게 직접 묻기)
             if norm_perm == "auto_all" and not is_question_choice:
-                allow_id = ""
-                for opt in options:
-                    if "allow" in opt["kind"].lower() or "allow" in opt["option_id"].lower():
-                        allow_id = opt["option_id"]
-                        break
+                allow_id = pick_allow_option_id(options, prefer_once=False)
                 if allow_id:
                     self._emit_line("system", f"[자동 허용] {summary}", channel="detail")
                     return {"outcome": "selected", "optionId": allow_id}
+
+            # 부분개방 모드: 작업 폴더 내 읽기/수정 및 안전한 조회·테스트 명령만 1회 자동 허용
+            if norm_perm == "auto" and not is_question_choice:
+                auto_ok, auto_reason = evaluate_partial_auto_permission(
+                    tool_call=tool_call,
+                    workdir=workdir,
+                    is_question_choice=is_question_choice,
+                )
+                if auto_ok:
+                    allow_id = pick_allow_option_id(options, prefer_once=True)
+                    if allow_id:
+                        self._emit_line(
+                            "system",
+                            f"[부분개방 자동 허용] {summary} ({auto_reason})",
+                            channel="detail",
+                        )
+                        return {"outcome": "selected", "optionId": allow_id}
 
             # 화면에 선택 응답(권한 승인 또는 객관식 보기) 요청을 띄우고 사용자 응답 대기
             detail = _build_tool_detail(tool_call, workdir)

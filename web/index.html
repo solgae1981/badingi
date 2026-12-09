@@ -4,13 +4,14 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>바딩이 - 로컬 바이브코딩 도우미</title>
+  <link rel="icon" type="image/png" href="/static/solgae-icon.png">
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
   <main class="container">
     <header class="top-bar" role="presentation">
       <div class="title-wrap" role="presentation">
-        <h1>바딩이</h1>
+        <h1 class="app-title">바딩이<img src="/static/solgae-mark.png" alt="" aria-hidden="true" class="brand-mark"></h1>
         <p class="subtitle">AI와의 요청, 보고·질문, 선택 응답에 집중할 수 있는 로컬 바이브코딩 도우미입니다.</p>
       </div>
       <div class="top-actions" role="presentation">
@@ -53,27 +54,57 @@
           <input type="checkbox" id="chk-resume" aria-label="이전 대화 이어가기" checked>
           <span aria-hidden="true">이전 대화 이어가기</span>
         </div>
-        <div class="option-select-wrap" role="presentation">
-          <span class="option-label" aria-hidden="true" data-focus-target="select-permission-mode">권한 수준</span>
-          <select id="select-permission-mode" class="select-input" aria-label="권한 수준">
-            <option value="default">기본 (중요 작업마다 화면에서 승인 확인)</option>
-            <option value="auto">부분개방 (맥 터미널 auto 수준 - 낮은 권한 자동, 높은 권한 승인 확인 · 권장)</option>
-            <option value="auto_all">전면개방 (권한 도구 자동 허용, 선택 질문은 확인)</option>
-          </select>
+        <div class="picker-wrap" role="presentation">
+          <button
+            type="button"
+            id="btn-permission-mode"
+            class="picker-trigger"
+            aria-expanded="false"
+            aria-controls="permission-mode-panel"
+          >권한 수준: 부분개방</button>
+          <div id="permission-mode-panel" class="picker-panel" hidden>
+            <button
+              type="button"
+              class="picker-option"
+              data-value="default"
+              data-short-label="기본"
+              aria-pressed="false"
+            >기본 — 중요 작업마다 화면에서 승인 확인</button>
+            <button
+              type="button"
+              class="picker-option is-selected"
+              data-value="auto"
+              data-short-label="부분개방"
+              aria-pressed="true"
+            >부분개방 — 낮은 권한 자동 허용, 높은 권한 승인 확인 (권장)</button>
+            <button
+              type="button"
+              class="picker-option"
+              data-value="auto_all"
+              data-short-label="전면개방"
+              aria-pressed="false"
+            >전면개방 — 권한 도구 자동 허용, 선택 질문은 확인</button>
+          </div>
         </div>
         <div class="option-item" role="presentation" data-check-target="chk-auto-verify">
           <input type="checkbox" id="chk-auto-verify" aria-label="코딩 후 자동 테스트 및 오류 수정" checked>
           <span aria-hidden="true">코딩 후 자동 테스트·오류 수정</span>
         </div>
-        <div class="option-select-wrap" role="presentation">
-          <span class="option-label" aria-hidden="true" data-focus-target="select-auto-verify-retries">자동 수정 최대 횟수</span>
-          <select id="select-auto-verify-retries" class="select-input" aria-label="자동 수정 최대 횟수">
-            <option value="1">1회</option>
-            <option value="2" selected>2회 (권장)</option>
-            <option value="3">3회</option>
-            <option value="4">4회</option>
-            <option value="5">5회</option>
-          </select>
+        <div class="picker-wrap" role="presentation">
+          <button
+            type="button"
+            id="btn-auto-verify-retries"
+            class="picker-trigger"
+            aria-expanded="false"
+            aria-controls="auto-verify-retries-panel"
+          >자동 수정 최대 횟수: 2회</button>
+          <div id="auto-verify-retries-panel" class="picker-panel picker-panel-compact" hidden>
+            <button type="button" class="picker-option" data-value="1" data-short-label="1회" aria-pressed="false">1회</button>
+            <button type="button" class="picker-option is-selected" data-value="2" data-short-label="2회" aria-pressed="true">2회 (권장)</button>
+            <button type="button" class="picker-option" data-value="3" data-short-label="3회" aria-pressed="false">3회</button>
+            <button type="button" class="picker-option" data-value="4" data-short-label="4회" aria-pressed="false">4회</button>
+            <button type="button" class="picker-option" data-value="5" data-short-label="5회" aria-pressed="false">5회</button>
+          </div>
         </div>
         <button type="button" id="btn-reset-session" class="btn btn-small">새 대화 시작</button>
       </div>

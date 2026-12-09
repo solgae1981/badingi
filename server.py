@@ -394,6 +394,10 @@ class BadingiRequestHandler(BaseHTTPRequestHandler):
                 self._serve_static("sounds.html")
                 return
 
+            if path == "/favicon.ico":
+                self._serve_static("solgae-icon.png")
+                return
+
             if path.startswith("/static/"):
                 _touch_client()
                 self._serve_static(path[len("/static/"):])

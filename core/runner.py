@@ -56,6 +56,63 @@ def normalize_permission_mode(permission_mode: Optional[str]) -> str:
     return mode if mode in PERMISSION_MODE_LABELS else "auto"
 
 
+def normalize_attachments(raw_attachments: Any) -> List[Dict[str, str]]:
+    """첨부 항목(파일 경로 또는 URL)을 검증하고 중복을 제거해 정규화합니다."""
+    if not isinstance(raw_attachments, list):
+        return []
+    result: List[Dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for item in raw_attachments:
+        if not isinstance(item, dict):
+            continue
+        kind = str(item.get("type") or "").strip().lower()
+        value = str(item.get("value") or "").strip()
+        if kind not in ("file", "url") or not value:
+            continue
+        if kind == "file":
+            norm_val = os.path.abspath(os.path.expanduser(value))
+            label = str(item.get("label") or os.path.basename(norm_val) or norm_val).strip()
+            dedup_key = ("file", os.path.normcase(norm_val))
+        else:
+            norm_val = value
+            label = str(item.get("label") or norm_val).strip()
+            dedup_key = ("url", norm_val)
+        if dedup_key in seen:
+            continue
+        seen.add(dedup_key)
+        result.append({"type": kind, "value": norm_val, "label": label})
+    return result[:20]
+
+
+def summarize_attachments(attachments: List[Dict[str, str]]) -> str:
+    if not attachments:
+        return ""
+    parts: List[str] = []
+    for item in attachments:
+        prefix = "파일" if item["type"] == "file" else "URL"
+        parts.append(f"{prefix}({item['label']})")
+    return ", ".join(parts)
+
+
+def compose_prompt_with_attachments(
+    prompt: str,
+    attachments: List[Dict[str, str]],
+    mode: str,
+) -> str:
+    if not attachments or mode == "shell":
+        return prompt
+    lines = ["[첨부 자료]"]
+    for item in attachments:
+        if item["type"] == "file":
+            lines.append(f"- 파일 경로: {item['value']}")
+        else:
+            lines.append(f"- 참고 URL: {item['value']}")
+    lines.append("")
+    lines.append("[요청 내용]")
+    lines.append(prompt)
+    return "\n".join(lines)
+
+
 def build_permission_flags(agent_kind: str, permission_mode: str) -> List[str]:
     """비대화형 CLI 폴백 시 에이전트 종류(agy/gemini)와 3단계 권한 수준에 맞는 옵션을 반환합니다."""
     mode = normalize_permission_mode(permission_mode)
@@ -131,12 +188,20 @@ class CommandRunner:
             self._last_error_guide = None
             if self._state not in ("running", "waiting_input"):
                 self._state = "idle"
-                self._status_message = "로그를 비웠습니다. 대기 중입니다."
+                self._status_message = "대화 기록을 비웠습니다. 대기 중입니다."
         self._broadcast({
             "type": "cleared",
             "state": self._state,
             "status_message": self._status_message,
         })
+
+    def reset_session(self) -> Dict[str, Any]:
+        if self.is_running():
+            return {"ok": False, "error": "작업이 실행 중일 때는 새 대화를 시작할 수 없습니다."}
+        self._acp.reset_session()
+        self._emit_line("system", "[세션] 새 대화를 시작합니다. 다음 요청부터 새 대화 맥락이 적용됩니다.", channel="detail")
+        self._set_status("idle", "새 대화를 시작할 준비가 되었습니다.")
+        return {"ok": True, "message": "새 대화를 시작할 준비가 되었습니다."}
 
     def _next_seq(self) -> int:
         self._seq += 1
@@ -156,12 +221,14 @@ class CommandRunner:
                 if q in self._subscribers:
                     self._subscribers.remove(q)
 
-    def _emit_line(self, stream: str, text: str) -> None:
+    def _emit_line(self, stream: str, text: str, channel: str = "detail") -> None:
         cleaned = clean_line_for_reader(text)
         if not cleaned:
             return
+        ch = "chat" if channel == "chat" else "detail"
         entry = {
             "stream": stream,
+            "channel": ch,
             "text": cleaned,
             "timestamp": time.strftime("%H:%M:%S"),
         }
@@ -172,6 +239,7 @@ class CommandRunner:
         self._broadcast({
             "type": "line",
             "stream": stream,
+            "channel": ch,
             "text": cleaned,
         })
 
@@ -240,13 +308,19 @@ class CommandRunner:
             self._interaction_response = None
             self._interaction_event.clear()
 
+        numbered_options: List[Dict[str, Any]] = []
+        for idx, opt in enumerate(options, start=1):
+            item = dict(opt)
+            item["index"] = idx
+            numbered_options.append(item)
+
         payload = {
             "request_id": request_id,
             "kind": kind,
             "title": title,
             "summary": summary,
             "detail": detail,
-            "options": options,
+            "options": numbered_options,
         }
         self._set_interaction(payload)
         self._set_status("waiting_input", f"{title}: {summary}")
@@ -308,11 +382,15 @@ class CommandRunner:
         mode: str,
         prompt: str,
         workdir: str,
-        resume_session: bool = False,
+        resume_session: bool = True,
         permission_mode: str = "auto",
+        attachments: Optional[List[Dict[str, str]]] = None,
     ) -> Dict[str, Any]:
+        norm_attachments = normalize_attachments(attachments)
         prompt_text = (prompt or "").strip()
         if not prompt_text:
+            if norm_attachments:
+                return {"ok": False, "error": "첨부한 자료로 어떤 작업을 할지 요청 내용을 입력해 주세요."}
             return {"ok": False, "error": "요청 내용이나 실행할 명령어를 입력해 주세요."}
 
         if mode not in ("gemini", "shell", "demo"):
@@ -355,7 +433,7 @@ class CommandRunner:
 
         worker = threading.Thread(
             target=self._run_worker,
-            args=(mode, prompt_text, norm_dir, bool(resume_session), norm_perm),
+            args=(mode, prompt_text, norm_dir, bool(resume_session), norm_perm, norm_attachments),
             daemon=True,
         )
         with self._lock:
@@ -423,7 +501,12 @@ class CommandRunner:
         workdir: str,
         resume_session: bool,
         permission_mode: str = "auto",
+        attachments: Optional[List[Dict[str, str]]] = None,
     ) -> None:
+        att_list = attachments or []
+        att_summary = summarize_attachments(att_list)
+        effective_prompt = compose_prompt_with_attachments(prompt, att_list, mode)
+
         mode_label = {
             "gemini": "제미나이 요청",
             "shell": "명령어 실행",
@@ -433,25 +516,31 @@ class CommandRunner:
             perm_label = PERMISSION_MODE_LABELS.get(
                 normalize_permission_mode(permission_mode), "부분개방"
             )
-            resume_tag = " · 이어가기" if resume_session else ""
+            resume_tag = " · 이어가기" if resume_session else " · 새 대화"
             self._emit_line(
                 "system",
                 f"[{mode_label}{resume_tag} · 권한: {perm_label}] 작업 폴더: {workdir}",
+                channel="detail",
             )
         else:
-            self._emit_line("system", f"[{mode_label}] 작업 폴더: {workdir}")
-        self._emit_line("system", f"입력: {prompt}")
+            self._emit_line("system", f"[{mode_label}] 작업 폴더: {workdir}", channel="detail")
+
+        if att_summary:
+            self._emit_line("system", f"첨부: {att_summary}", channel="detail")
+            self._emit_line("user", f"[나] {prompt} (첨부: {att_summary})", channel="chat")
+        else:
+            self._emit_line("user", f"[나] {prompt}", channel="chat")
 
         try:
             if mode == "demo":
-                self._run_demo(prompt)
+                self._run_demo(prompt, att_list)
             elif mode == "gemini":
-                self._run_gemini(prompt, workdir, resume_session, permission_mode)
+                self._run_gemini(effective_prompt, workdir, resume_session, permission_mode)
             else:
                 self._run_shell(prompt, workdir)
         except Exception as exc:
             log_exception("작업 실행 워커 예외", exc)
-            self._emit_line("stderr", f"내부 실행 오류: {exc}")
+            self._emit_line("stderr", f"내부 실행 오류: {exc}", channel="chat")
             guide = analyze_error_output(str(exc), 1, mode)
             self._set_error_guide(guide)
             self._set_status("error", "실행 중 오류가 발생했습니다.")
@@ -461,51 +550,103 @@ class CommandRunner:
                 self._active_acp = False
             self._set_interaction(None)
 
-    def _run_demo(self, prompt: str) -> None:
+    def _run_demo(
+        self,
+        prompt: str,
+        attachments: Optional[List[Dict[str, str]]] = None,
+    ) -> None:
         """
-        외부 API나 파워쉘 없이도 실시간 줄 단위 스트리밍, 실행 중단,
-        윈도우 오류 완충 안내, 3단계 권한 승인 요청까지 검증할 수 있는 내장 테스트 모드입니다.
+        외부 API나 파워쉘 없이도 대화/상세 로그 분리, 첨부 전달, 실행 중단,
+        윈도우 오류 완충 안내, 권한 승인·객관식 선택 응답까지 검증할 수 있는 내장 테스트 모드입니다.
         """
-        self._set_status("running", "테스트 모드로 실시간 줄 단위 응답을 생성하고 있습니다.")
+        self._set_status("running", "테스트 모드로 응답을 준비하고 있습니다.")
+        att_list = attachments or []
+        if att_list:
+            self._emit_line(
+                "system",
+                f"[진행] 첨부 자료 {len(att_list)}개 확인: {summarize_attachments(att_list)}",
+                channel="detail",
+            )
 
-        if "승인" in prompt:
-            self._emit_line("system", "[진행] 파일 생성·쓰기: demo_sample.py")
+        if "선택" in prompt or "질문" in prompt:
+            self._emit_line("system", "[진행] 요청 구조를 분석하고 선택지를 구성하는 중입니다.", channel="detail")
             time.sleep(0.35)
             if self._stop_event.is_set():
-                self._emit_line("system", "사용자 요청으로 작업을 중단했습니다.")
+                self._emit_line("system", "사용자 요청으로 작업을 중단했습니다.", channel="detail")
                 self._set_status("stopped", "실행이 중단되었습니다.")
                 return
-            self._emit_line("system", "[승인 요청] 파일 생성·쓰기: demo_sample.py")
+            self._emit_line("system", "[선택 요청] 구현 방식 선택 대기", channel="detail")
+            choice = self._request_user_interaction(
+                kind="question",
+                title="선택 응답 요청 (테스트)",
+                summary="어떤 방식으로 작업을 진행할까요? 번호 버튼이나 숫자 키로 선택해 주세요.",
+                detail="1. 간단한 단일 파일로 빠르게 제작\n2. 기능별로 폴더를 나눠 확장형으로 제작\n3. 기존 파일에 기능만 추가",
+                options=[
+                    {"option_id": "single", "kind": "choice", "label": "간단한 단일 파일로 빠르게 제작", "raw_name": "단일 파일"},
+                    {"option_id": "modular", "kind": "choice", "label": "기능별로 폴더를 나눠 확장형으로 제작", "raw_name": "확장형"},
+                    {"option_id": "extend", "kind": "choice", "label": "기존 파일에 기능만 추가", "raw_name": "기존 파일 수정"},
+                ],
+            )
+            if choice["cancelled"] or self._stop_event.is_set():
+                self._emit_line("system", "사용자 요청으로 작업을 중단했습니다.", channel="detail")
+                self._set_status("stopped", "실행이 중단되었습니다.")
+                return
+            self._emit_line("choice", f"[선택 완료] {choice['label']}", channel="chat")
+            self._emit_line(
+                "assistant",
+                f"선택하신 '{choice['label']}' 방향으로 작업을 완료했습니다. 추가로 보완할 점이 있으면 아래 입력창에 바로 답해 주세요.",
+                channel="chat",
+            )
+            self._set_status("done", "선택 응답 테스트가 완료되었습니다.")
+            return
+
+        if "승인" in prompt:
+            self._emit_line("system", "[진행] 파일 생성·쓰기: demo_sample.py", channel="detail")
+            time.sleep(0.35)
+            if self._stop_event.is_set():
+                self._emit_line("system", "사용자 요청으로 작업을 중단했습니다.", channel="detail")
+                self._set_status("stopped", "실행이 중단되었습니다.")
+                return
+            self._emit_line("system", "[승인 요청] 파일 생성·쓰기: demo_sample.py", channel="detail")
             choice = self._request_user_interaction(
                 kind="permission",
                 title="권한 승인 요청 (테스트)",
                 summary="파일 생성·쓰기: demo_sample.py",
-                detail="대상 경로: demo_sample.py\n변경 내용 미리보기:\nprint('안녕하세요, 바딩이 3단계 권한 승인 테스트입니다!')",
+                detail="대상 경로: demo_sample.py\n변경 내용 미리보기:\nprint('안녕하세요, 바딩이 권한 승인 테스트입니다!')",
                 options=[
                     {"option_id": "allow", "kind": "allow_once", "label": "허용 (이번 한 번)", "raw_name": "Allow"},
                     {"option_id": "deny", "kind": "reject_once", "label": "거부 (이번 요청)", "raw_name": "Deny"},
                 ],
             )
             if choice["cancelled"] or self._stop_event.is_set():
-                self._emit_line("system", "사용자 요청으로 작업을 중단했습니다.")
+                self._emit_line("system", "사용자 요청으로 작업을 중단했습니다.", channel="detail")
                 self._set_status("stopped", "실행이 중단되었습니다.")
                 return
-            self._emit_line("system", f"[승인 선택] {choice['label']}")
+            self._emit_line("choice", f"[승인 선택] {choice['label']}", channel="chat")
             if choice["option_id"] == "allow":
-                self._emit_line("system", "[완료] 파일 생성·쓰기: demo_sample.py (실제 파일은 만들지 않는 안전 테스트)")
-                self._emit_line("stdout", "권한 승인을 확인했습니다. 실제 제미나이 요청에서는 이 시점에 파일이 생성되고 작업이 이어집니다.")
+                self._emit_line("system", "[완료] 파일 생성·쓰기: demo_sample.py (안전 테스트)", channel="detail")
+                self._emit_line(
+                    "assistant",
+                    "권한 승인을 확인했습니다. 실제 제미나이 요청에서는 이 시점에 파일이 생성되고 작업이 이어집니다.",
+                    channel="chat",
+                )
                 self._set_status("done", "권한 승인 테스트가 완료되었습니다.")
             else:
-                self._emit_line("system", "[거부됨] 파일 생성·쓰기: demo_sample.py")
-                self._emit_line("stdout", "요청을 거부하셨으므로 파일을 만들지 않고 안전하게 작업을 마쳤습니다.")
+                self._emit_line("system", "[거부됨] 파일 생성·쓰기: demo_sample.py", channel="detail")
+                self._emit_line(
+                    "assistant",
+                    "요청을 거부하셨으므로 파일을 만들지 않고 안전하게 작업을 마쳤습니다.",
+                    channel="chat",
+                )
                 self._set_status("done", "권한 거부 테스트가 완료되었습니다.")
             return
 
         if "정책" in prompt:
             raw_lines = [
-                ("stdout", "\x1b[36m파워쉘 스크립트 실행 테스트를 시작합니다.\x1b[0m"),
+                ("system", "detail", "\x1b[36m파워쉘 스크립트 실행 테스트를 시작합니다.\x1b[0m"),
                 (
                     "stderr",
+                    "chat",
                     "PSSecurityException: 이 시스템에서 스크립트를 실행할 수 없으므로 script.ps1 파일을 로드할 수 없습니다.",
                 ),
             ]
@@ -514,9 +655,10 @@ class CommandRunner:
 
         if "인코딩" in prompt:
             raw_lines = [
-                ("stdout", "한글 텍스트 파일 읽기 테스트를 진행합니다."),
+                ("system", "detail", "한글 텍스트 파일 읽기 테스트를 진행합니다."),
                 (
                     "stderr",
+                    "chat",
                     "UnicodeDecodeError: 'cp949' codec can't decode byte 0xec in position 0: illegal multibyte sequence",
                 ),
             ]
@@ -525,9 +667,10 @@ class CommandRunner:
 
         if "경로" in prompt:
             raw_lines = [
-                ("stdout", "파일 실행 경로 테스트를 진행합니다."),
+                ("system", "detail", "파일 실행 경로 테스트를 진행합니다."),
                 (
                     "stderr",
+                    "chat",
                     "Cannot find path 'C:\\Users\\test\\없는폴더\\app.py' because it does not exist.",
                 ),
             ]
@@ -536,20 +679,24 @@ class CommandRunner:
 
         if "긴작업" in prompt:
             raw_lines = [
-                ("stdout", f"긴 작업 스트리밍 {i}단계 진행 중입니다. 중단 버튼으로 언제든 멈출 수 있습니다.")
+                ("system", "detail", f"[진행] 긴 작업 내부 단계 {i}/15 처리 중")
                 for i in range(1, 16)
-            ]
-            self._stream_demo_lines(raw_lines, exit_code=0, mode="demo", delay=0.8)
+            ] + [("assistant", "chat", "긴 작업 테스트가 모두 완료되었습니다.")]
+            self._stream_demo_lines(raw_lines, exit_code=0, mode="demo", delay=0.7)
             return
 
+        att_note = (
+            f" 첨부하신 자료({summarize_attachments(att_list)})도 함께 확인했습니다."
+            if att_list
+            else ""
+        )
         raw_lines = [
-            ("stdout", "\x1b[32m1단계: 요청 내용을 확인했습니다.\x1b[0m"),
-            ("stdout", f"2단계: 입력하신 문장은 '{prompt}' 입니다."),
-            ("stdout", "3단계: ANSI 색상 코드와 장식 문자를 제거하고 순수 줄 단위 한글로 출력합니다."),
-            ("stdout", "4단계: '정책', '인코딩', '경로', '긴작업', '승인' 키워드로 오류 완충·중단·권한 승인을 시험할 수 있습니다."),
-            ("stdout", "5단계: 테스트 응답이 정상적으로 완료되었습니다."),
+            ("system", "detail", "[진행] 입력 내용 분석 및 테스트 응답 생성"),
+            ("assistant", "chat", f"요청하신 '{prompt}' 내용을 확인했습니다.{att_note}"),
+            ("assistant", "chat", "대화 영역에는 AI의 보고와 질문만 깔끔하게 표시되고, 내부 진행 과정은 아래 '작업 상세 로그'에 분리 기록됩니다."),
+            ("assistant", "chat", "'승인', '선택', '정책', '인코딩', '경로', '긴작업' 키워드로 각 시나리오를 바로 시험해 볼 수 있습니다."),
         ]
-        self._stream_demo_lines(raw_lines, exit_code=0, mode="demo", delay=0.45)
+        self._stream_demo_lines(raw_lines, exit_code=0, mode="demo", delay=0.35)
 
     def _stream_demo_lines(
         self,
@@ -559,17 +706,22 @@ class CommandRunner:
         delay: float = 0.4,
     ) -> None:
         collected: List[str] = []
-        for stream, raw_line in lines:
+        for item in lines:
+            if len(item) == 3:
+                stream, channel, raw_line = item
+            else:
+                stream, raw_line = item
+                channel = "chat"
             if self._stop_event.is_set():
-                self._emit_line("system", "사용자 요청으로 작업을 중단했습니다.")
+                self._emit_line("system", "사용자 요청으로 작업을 중단했습니다.", channel="detail")
                 self._set_status("stopped", "실행이 중단되었습니다.")
                 return
-            self._emit_line(stream, raw_line)
+            self._emit_line(stream, raw_line, channel=channel)
             collected.append(clean_line_for_reader(raw_line))
             steps = max(1, int(delay / 0.05))
             for _ in range(steps):
                 if self._stop_event.is_set():
-                    self._emit_line("system", "사용자 요청으로 작업을 중단했습니다.")
+                    self._emit_line("system", "사용자 요청으로 작업을 중단했습니다.", channel="detail")
                     self._set_status("stopped", "실행이 중단되었습니다.")
                     return
                 time.sleep(0.05)
@@ -665,7 +817,7 @@ class CommandRunner:
                 else:
                     return
             for line in to_emit:
-                self._emit_line("stdout", line)
+                self._emit_line("assistant", line, channel="chat")
 
         def _on_update(params: Dict[str, Any]) -> None:
             upd = params.get("update")
@@ -722,36 +874,52 @@ class CommandRunner:
             _flush_msg_buf(force_partial=True)
             tool_call = params.get("toolCall") if isinstance(params.get("toolCall"), dict) else {}
             options = _format_permission_options(params.get("options"))
-            tool_name = translate_tool_name(str(tool_call.get("name") or ""))
+            raw_tool_name = str(tool_call.get("name") or "")
+            tool_name = translate_tool_name(raw_tool_name)
             target = _summarize_tool_target(tool_call, workdir)
             summary = f"{tool_name}: {target}" if target else tool_name
 
-            # 전면개방 모드: 자동 허용 후 로그에만 투명하게 기록
-            if norm_perm == "auto_all":
+            has_permission_option = any(
+                "allow" in opt["kind"].lower()
+                or "reject" in opt["kind"].lower()
+                or "allow" in opt["option_id"].lower()
+                for opt in options
+            )
+            is_question_choice = (
+                "ask_question" in raw_tool_name.lower()
+                or (bool(options) and not has_permission_option)
+            )
+
+            # 전면개방 모드: 일반 권한 승인만 자동 허용 (객관식 질문 선택은 사용자에게 직접 묻기)
+            if norm_perm == "auto_all" and not is_question_choice:
                 allow_id = ""
                 for opt in options:
                     if "allow" in opt["kind"].lower() or "allow" in opt["option_id"].lower():
                         allow_id = opt["option_id"]
                         break
                 if allow_id:
-                    self._emit_line("system", f"[자동 허용] {summary}")
+                    self._emit_line("system", f"[자동 허용] {summary}", channel="detail")
                     return {"outcome": "selected", "optionId": allow_id}
 
-            # 기본·부분개방 모드: 화면에 권한 승인 요청을 띄우고 사용자 응답 대기
+            # 화면에 선택 응답(권한 승인 또는 객관식 보기) 요청을 띄우고 사용자 응답 대기
             detail = _build_tool_detail(tool_call, workdir)
-            self._emit_line("system", f"[승인 요청] {summary}")
+            req_kind = "question" if is_question_choice else "permission"
+            req_title = "선택 응답 요청" if is_question_choice else "권한 승인 요청"
+            self._emit_line("system", f"[{req_title}] {summary}", channel="detail")
             choice = self._request_user_interaction(
-                kind="permission",
-                title="권한 승인 요청",
+                kind=req_kind,
+                title=req_title,
                 summary=summary,
                 detail=detail,
                 options=options,
             )
             if choice["cancelled"] or not choice["option_id"]:
-                self._emit_line("system", "[승인 취소] 요청을 취소했습니다.")
+                self._emit_line("system", f"[{req_title} 취소] 요청을 취소했습니다.", channel="detail")
                 return {"outcome": "cancelled"}
 
-            self._emit_line("system", f"[승인 선택] {choice['label']}")
+            self._emit_line("system", f"[선택 완료] {choice['label']}", channel="detail")
+            if is_question_choice:
+                self._emit_line("choice", f"[선택 완료] {choice['label']}", channel="chat")
             return {"outcome": "selected", "optionId": choice["option_id"]}
 
         try:
@@ -768,14 +936,11 @@ class CommandRunner:
             _flush_msg_buf(force_partial=True)
 
             if self._stop_event.is_set():
-                self._emit_line("system", "사용자 요청으로 작업을 중단했습니다.")
+                self._emit_line("system", "사용자 요청으로 작업을 중단했습니다.", channel="detail")
                 self._set_status("stopped", "실행이 중단되었습니다.")
                 return None
 
-            self._emit_line(
-                "system",
-                "작업이 완료되었습니다. 이어서 답하거나 추가 요청을 하려면 '이전 대화 이어가기'를 켠 상태로 입력하세요.",
-            )
+            self._emit_line("system", "[완료] 이번 요청 처리가 완료되었습니다.", channel="detail")
             self._set_status("done", "작업이 완료되었습니다.")
             return None
 
@@ -783,7 +948,7 @@ class CommandRunner:
             _flush_msg_buf(force_partial=True)
             err_msg = str(exc)
             if self._stop_event.is_set():
-                self._emit_line("system", "사용자 요청으로 작업을 중단했습니다.")
+                self._emit_line("system", "사용자 요청으로 작업을 중단했습니다.", channel="detail")
                 self._set_status("stopped", "실행이 중단되었습니다.")
                 return None
 
@@ -791,7 +956,7 @@ class CommandRunner:
             if "agy acp 실행 실패" in err_msg or "ACP 초기화 실패" in err_msg:
                 return err_msg
 
-            self._emit_line("stderr", f"에이전트 실행 오류: {err_msg}")
+            self._emit_line("stderr", f"에이전트 실행 오류: {err_msg}", channel="chat")
             combined = "\n".join(collected_errors + [err_msg])
             guide = analyze_error_output(combined, 1, "gemini")
             self._set_error_guide(guide)
@@ -966,14 +1131,18 @@ class CommandRunner:
                         if cleaned:
                             with collect_lock:
                                 collected_lines.append(cleaned)
-                            self._emit_line(stream_name, cleaned)
+                            out_ch = "chat" if (stream_name == "stdout" or mode == "shell") else "detail"
+                            out_stream = "assistant" if (stream_name == "stdout" and mode == "gemini") else stream_name
+                            self._emit_line(out_stream, cleaned, channel=out_ch)
                 if buffer:
                     decoded = decode_bytes_safe(bytes(buffer))
                     cleaned = clean_line_for_reader(decoded)
                     if cleaned:
                         with collect_lock:
                             collected_lines.append(cleaned)
-                        self._emit_line(stream_name, cleaned)
+                        out_ch = "chat" if (stream_name == "stdout" or mode == "shell") else "detail"
+                        out_stream = "assistant" if (stream_name == "stdout" and mode == "gemini") else stream_name
+                        self._emit_line(out_stream, cleaned, channel=out_ch)
             except OSError:
                 pass
             finally:

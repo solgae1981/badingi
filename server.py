@@ -187,6 +187,78 @@ def _pick_folder_native(initial_dir: str = "") -> Dict[str, Any]:
         }
 
 
+def _pick_files_native(initial_dir: str = "") -> Dict[str, Any]:
+    """OS 네이티브 파일 선택 대화상자를 열어 선택한 파일의 절대 경로 목록을 반환합니다."""
+    system_name = platform.system()
+    start_dir = initial_dir if initial_dir and os.path.isdir(initial_dir) else BASE_DIR
+
+    try:
+        if system_name == "Darwin":
+            escaped = start_dir.replace("\\", "\\\\").replace('"', '\\"')
+            script = (
+                f'set pickedFiles to choose file with prompt "바딩이에 첨부할 파일을 선택해 주세요." '
+                f'default location (POSIX file "{escaped}") with multiple selections allowed\n'
+                'set outLines to ""\n'
+                'repeat with f in pickedFiles\n'
+                '  set outLines to outLines & (POSIX path of f) & linefeed\n'
+                'end repeat\n'
+                'return outLines'
+            )
+            res = subprocess.run(
+                ["osascript", "-e", script],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                paths = [line.strip() for line in res.stdout.splitlines() if line.strip()]
+                if paths:
+                    return {"ok": True, "paths": paths}
+            return {"ok": False, "cancelled": True, "message": "파일 선택이 취소되었습니다."}
+
+        if system_name == "Windows":
+            ps_exe = shutil.which("powershell") or shutil.which("pwsh") or "powershell.exe"
+            escaped = start_dir.replace("'", "''")
+            ps_script = (
+                "Add-Type -AssemblyName System.Windows.Forms\n"
+                "$dlg = New-Object System.Windows.Forms.OpenFileDialog\n"
+                "$dlg.Title = '바딩이에 첨부할 파일을 선택해 주세요.'\n"
+                f"$dlg.InitialDirectory = '{escaped}'\n"
+                "$dlg.Multiselect = $true\n"
+                "$dlg.Filter = '모든 파일 (*.*)|*.*'\n"
+                "if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {\n"
+                "  [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n"
+                "  foreach ($f in $dlg.FileNames) { Write-Output $f }\n"
+                "}\n"
+            )
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            res = subprocess.run(
+                [ps_exe, "-NoProfile", "-STA", "-Command", ps_script],
+                capture_output=True,
+                timeout=120,
+                creationflags=creationflags,
+            )
+            output = res.stdout.decode("utf-8", errors="replace").strip()
+            if res.returncode == 0 and output:
+                paths = [line.strip() for line in output.splitlines() if line.strip()]
+                if paths:
+                    return {"ok": True, "paths": paths}
+            return {"ok": False, "cancelled": True, "message": "파일 선택이 취소되었습니다."}
+
+        return {
+            "ok": False,
+            "cancelled": False,
+            "message": "이 운영체제에서는 파일 선택 창을 지원하지 않습니다.",
+        }
+    except Exception as exc:
+        log_exception("파일 선택 창 호출 오류", exc)
+        return {
+            "ok": False,
+            "cancelled": False,
+            "message": "파일 선택 창을 열지 못했습니다.",
+        }
+
+
 class BadingiRequestHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -371,9 +443,20 @@ class BadingiRequestHandler(BaseHTTPRequestHandler):
                 initial_dir = str(body.get("workdir") or settings_store.load().get("workdir") or BASE_DIR)
                 result = _pick_folder_native(initial_dir)
                 if result.get("ok") and result.get("path"):
-                    saved = settings_store.save({"workdir": result["path"]})
-                    result["recent_workdirs"] = saved.get("recent_workdirs", [])
+                    settings_store.save({"workdir": result["path"]})
                 self._send_json(result)
+                return
+
+            if path == "/api/pick-file":
+                initial_dir = str(body.get("workdir") or settings_store.load().get("workdir") or BASE_DIR)
+                result = _pick_files_native(initial_dir)
+                self._send_json(result)
+                return
+
+            if path == "/api/reset-session":
+                result = runner.reset_session()
+                status = HTTPStatus.OK if result.get("ok") else HTTPStatus.BAD_REQUEST
+                self._send_json(result, status=status)
                 return
 
             if path == "/api/run":
@@ -381,11 +464,12 @@ class BadingiRequestHandler(BaseHTTPRequestHandler):
                 mode = str(body.get("mode") or "gemini")
                 prompt = str(body.get("prompt") or "")
                 workdir = str(body.get("workdir") or cfg.get("workdir") or BASE_DIR)
-                resume_session = bool(body.get("resume_session", False))
+                resume_session = bool(body.get("resume_session", True))
                 permission_mode = str(
                     body.get("permission_mode") or cfg.get("permission_mode") or "auto"
                 )
-                saved_cfg = settings_store.save({
+                attachments = body.get("attachments") if isinstance(body.get("attachments"), list) else []
+                settings_store.save({
                     "workdir": workdir,
                     "mode": mode,
                     "resume_session": resume_session,
@@ -397,10 +481,10 @@ class BadingiRequestHandler(BaseHTTPRequestHandler):
                     workdir=workdir,
                     resume_session=resume_session,
                     permission_mode=permission_mode,
+                    attachments=attachments,
                 )
                 if result.get("ok") and result.get("workdir"):
-                    saved_cfg = settings_store.save({"workdir": result["workdir"]})
-                    result["recent_workdirs"] = saved_cfg.get("recent_workdirs", [])
+                    settings_store.save({"workdir": result["workdir"]})
                 status = HTTPStatus.OK if result.get("ok") else HTTPStatus.BAD_REQUEST
                 self._send_json(result, status=status)
                 return

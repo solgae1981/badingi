@@ -11,24 +11,86 @@
     <header class="top-bar" role="presentation">
       <div class="title-wrap" role="presentation">
         <h1>바딩이</h1>
-        <p class="subtitle">안티그래비티(agy)·제미나이 CLI와 파워쉘 출력을 줄 단위로 깔끔하게 읽고 실행합니다.</p>
+        <p class="subtitle">AI와의 요청, 보고·질문, 선택 응답에 집중할 수 있는 로컬 바이브코딩 도우미입니다.</p>
       </div>
       <div class="top-actions" role="presentation">
-        <button type="button" id="btn-env-check" class="btn btn-secondary">환경 점검</button>
-        <button type="button" id="btn-shutdown" class="btn btn-danger">프로그램 종료</button>
+        <button
+          type="button"
+          id="btn-settings-toggle"
+          class="btn btn-secondary"
+          aria-expanded="false"
+          aria-controls="settings-panel"
+        >환경 설정</button>
       </div>
     </header>
 
-    <div id="env-panel" class="panel panel-info" hidden>
-      <h2 id="env-panel-title" class="panel-title" tabindex="-1">환경 점검 결과</h2>
-      <ul id="env-list" class="plain-list"></ul>
+    <div id="settings-panel" class="panel panel-settings" hidden>
+      <h2 id="settings-panel-title" class="panel-title" tabindex="-1">환경 설정</h2>
+
+      <div class="settings-group" role="presentation">
+        <span class="field-label" aria-hidden="true">실행 방식</span>
+        <div class="mode-row" role="presentation">
+          <div class="option-item" role="presentation" data-check-target="mode-gemini">
+            <input type="radio" id="mode-gemini" name="run-mode" value="gemini" aria-label="제미나이 요청">
+            <span aria-hidden="true">제미나이 요청</span>
+          </div>
+          <div class="option-item" role="presentation" data-check-target="mode-shell">
+            <input type="radio" id="mode-shell" name="run-mode" value="shell" aria-label="명령어 실행">
+            <span aria-hidden="true">명령어 실행</span>
+          </div>
+          <div class="option-item" role="presentation" data-check-target="mode-demo">
+            <input type="radio" id="mode-demo" name="run-mode" value="demo" aria-label="테스트 모드">
+            <span aria-hidden="true">테스트 모드</span>
+          </div>
+        </div>
+        <p id="mode-help" class="help-text">
+          작업 폴더에서 안티그래비티(agy) 또는 제미나이 CLI에게 자연어로 요청합니다.
+        </p>
+      </div>
+
+      <div id="gemini-options" class="option-line" role="presentation">
+        <div class="option-item" role="presentation" data-check-target="chk-resume">
+          <input type="checkbox" id="chk-resume" aria-label="이전 대화 이어가기" checked>
+          <span aria-hidden="true">이전 대화 이어가기</span>
+        </div>
+        <div class="option-select-wrap" role="presentation">
+          <span class="option-label" aria-hidden="true" data-focus-target="select-permission-mode">권한 수준</span>
+          <select id="select-permission-mode" class="select-input" aria-label="권한 수준">
+            <option value="default">기본 (중요 작업마다 화면에서 승인 확인)</option>
+            <option value="auto">부분개방 (맥 터미널 auto 수준 - 낮은 권한 자동, 높은 권한 승인 확인 · 권장)</option>
+            <option value="auto_all">전면개방 (권한 도구 자동 허용, 선택 질문은 확인)</option>
+          </select>
+        </div>
+        <button type="button" id="btn-reset-session" class="btn btn-small">새 대화 시작</button>
+      </div>
+
+      <div class="option-line" role="presentation">
+        <div class="option-item" role="presentation" data-check-target="chk-announce">
+          <input type="checkbox" id="chk-announce" aria-label="새 응답 자동 읽기" checked>
+          <span aria-hidden="true">새 응답 자동 읽기</span>
+        </div>
+        <div class="option-item" role="presentation" data-check-target="chk-sound">
+          <input type="checkbox" id="chk-sound" aria-label="상태 효과음" checked>
+          <span aria-hidden="true">상태 효과음</span>
+        </div>
+        <button type="button" id="btn-env-check" class="btn btn-secondary">환경 체크</button>
+      </div>
+
+      <div id="env-panel" class="sub-panel panel-info" hidden>
+        <h3 id="env-panel-title" class="sub-panel-title" tabindex="-1">환경 체크 결과</h3>
+        <ul id="env-list" class="plain-list"></ul>
+        <div class="panel-footer" role="presentation">
+          <button type="button" id="btn-env-close" class="btn btn-small">환경 체크 닫기</button>
+        </div>
+      </div>
+
       <div class="panel-footer" role="presentation">
-        <button type="button" id="btn-env-close" class="btn btn-small">환경 점검 닫기</button>
+        <button type="button" id="btn-settings-close" class="btn btn-small">환경 설정 닫기</button>
       </div>
     </div>
 
     <div class="panel" role="presentation">
-      <h2 class="section-heading">1. 작업 폴더</h2>
+      <h2 class="section-heading">작업 폴더 및 첨부</h2>
       <div class="field-row" role="presentation">
         <span class="field-label" aria-hidden="true" data-focus-target="input-workdir">작업 폴더 경로</span>
         <div class="inline-row" role="presentation">
@@ -43,62 +105,69 @@
           <button type="button" id="btn-pick-folder" class="btn btn-secondary">폴더 찾기</button>
         </div>
       </div>
-      <div id="recent-workdir-row" class="field-row recent-row" role="presentation" hidden>
-        <span class="field-label" aria-hidden="true" data-focus-target="select-recent-workdir">최근 작업 폴더</span>
-        <select id="select-recent-workdir" class="select-input select-full" aria-label="최근 작업 폴더"></select>
+
+      <div class="attach-section" role="presentation">
+        <div class="attach-bar" role="presentation">
+          <button
+            type="button"
+            id="btn-attach-toggle"
+            class="btn btn-secondary"
+            aria-expanded="false"
+            aria-controls="attach-panel"
+          >첨부하기</button>
+        </div>
+
+        <div id="attach-panel" class="sub-panel attach-panel" hidden>
+          <div class="attach-choices" role="presentation">
+            <button type="button" id="btn-attach-file" class="btn btn-secondary">파일 첨부</button>
+            <button
+              type="button"
+              id="btn-attach-url-toggle"
+              class="btn btn-secondary"
+              aria-expanded="false"
+              aria-controls="attach-url-row"
+            >URL 첨부</button>
+            <button type="button" id="btn-attach-close" class="btn btn-small">첨부 닫기</button>
+          </div>
+
+          <div id="attach-url-row" class="field-row attach-url-row" role="presentation" hidden>
+            <span class="field-label" aria-hidden="true" data-focus-target="input-attach-url">첨부할 웹 주소(URL)</span>
+            <div class="inline-row" role="presentation">
+              <input
+                type="url"
+                id="input-attach-url"
+                class="text-input"
+                aria-label="첨부할 웹 주소 URL"
+                placeholder="https://example.com"
+                autocomplete="off"
+                spellcheck="false"
+              >
+              <button type="button" id="btn-attach-url-add" class="btn btn-primary">URL 추가</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="attach-list-wrap" class="attach-list-wrap" role="presentation" hidden>
+          <ul id="attach-list" class="attach-list"></ul>
+        </div>
       </div>
     </div>
 
     <div class="panel" role="presentation">
-      <h2 class="section-heading">2. 실행 방식과 요청 입력</h2>
-
-      <div class="mode-row" role="presentation">
-        <div class="option-item" role="presentation" data-check-target="mode-gemini">
-          <input type="radio" id="mode-gemini" name="run-mode" value="gemini" aria-label="제미나이 요청">
-          <span aria-hidden="true">제미나이 요청</span>
-        </div>
-        <div class="option-item" role="presentation" data-check-target="mode-shell">
-          <input type="radio" id="mode-shell" name="run-mode" value="shell" aria-label="명령어 실행">
-          <span aria-hidden="true">명령어 실행</span>
-        </div>
-        <div class="option-item" role="presentation" data-check-target="mode-demo">
-          <input type="radio" id="mode-demo" name="run-mode" value="demo" aria-label="테스트 모드">
-          <span aria-hidden="true">테스트 모드</span>
-        </div>
-      </div>
-
-      <p id="mode-help" class="help-text">
-        작업 폴더에서 안티그래비티(agy) 또는 제미나이 CLI에게 자연어로 요청합니다.
-      </p>
-
-      <div id="gemini-options" class="option-line" role="presentation">
-        <div class="option-item" role="presentation" data-check-target="chk-resume">
-          <input type="checkbox" id="chk-resume" aria-label="이전 대화 이어가기">
-          <span aria-hidden="true">이전 대화 이어가기</span>
-        </div>
-        <div class="option-select-wrap" role="presentation">
-          <span class="option-label" aria-hidden="true" data-focus-target="select-permission-mode">권한 수준</span>
-          <select id="select-permission-mode" class="select-input" aria-label="권한 수준">
-            <option value="default">기본 (중요 작업마다 화면에서 승인 확인)</option>
-            <option value="auto">부분개방 (맥 터미널 auto 수준 - 낮은 권한 자동, 높은 권한 승인 확인 · 권장)</option>
-            <option value="auto_all">전면개방 (모든 도구 자동 허용)</option>
-          </select>
-        </div>
-      </div>
-
+      <h2 class="section-heading">요청 및 답변 입력</h2>
       <div class="field-row" role="presentation">
-        <span class="field-label" aria-hidden="true" data-focus-target="input-prompt">요청 또는 명령어 입력</span>
+        <span class="field-label" aria-hidden="true" data-focus-target="input-prompt">프롬프트 또는 답변 입력</span>
         <textarea
           id="input-prompt"
           class="prompt-input"
           rows="4"
-          aria-label="요청 또는 명령어 입력"
-          placeholder="예: 현재 폴더에 간단한 파이썬 구구단 프로그램을 만들어 줘 (Ctrl+Enter 또는 Cmd+Enter로 실행)"
+          aria-label="프롬프트 또는 답변 입력"
+          placeholder="예: 현재 폴더의 개발노트를 확인해 줘 (Ctrl+Enter 또는 Cmd+Enter로 전송)"
         ></textarea>
       </div>
 
       <div class="action-row" role="presentation">
-        <button type="button" id="btn-run" class="btn btn-primary">실행</button>
+        <button type="button" id="btn-run" class="btn btn-primary">전송</button>
         <button type="button" id="btn-stop" class="btn btn-warning" disabled>실행 중단</button>
       </div>
     </div>
@@ -109,9 +178,10 @@
     </div>
 
     <div id="interaction-panel" class="panel panel-interaction" hidden>
-      <h2 id="interaction-title" class="panel-title" tabindex="-1">권한 승인 요청</h2>
+      <h2 id="interaction-title" class="panel-title" tabindex="-1">선택 응답 요청</h2>
       <p id="interaction-summary" class="interaction-summary"></p>
       <pre id="interaction-detail" class="interaction-detail" hidden></pre>
+      <p id="interaction-hint" class="help-text">번호 버튼을 누르거나 숫자 키(1~9)로 바로 선택할 수 있습니다.</p>
       <div id="interaction-actions" class="action-row" role="presentation"></div>
     </div>
 
@@ -123,28 +193,55 @@
 
     <div class="panel" role="presentation">
       <div class="log-header" role="presentation">
-        <h2 class="section-heading">3. 응답 로그</h2>
+        <h2 class="section-heading">대화 및 보고</h2>
         <div class="log-controls" role="presentation">
-          <div class="option-item" role="presentation" data-check-target="chk-announce">
-            <input type="checkbox" id="chk-announce" aria-label="새 출력 자동 읽기" checked>
-            <span aria-hidden="true">새 출력 자동 읽기</span>
-          </div>
-          <div class="option-item" role="presentation" data-check-target="chk-sound">
-            <input type="checkbox" id="chk-sound" aria-label="상태 효과음" checked>
-            <span aria-hidden="true">상태 효과음</span>
-          </div>
-          <button type="button" id="btn-copy-log" class="btn btn-small">로그 복사</button>
-          <button type="button" id="btn-clear-log" class="btn btn-small">로그 지우기</button>
+          <button type="button" id="btn-copy-chat" class="btn btn-small">대화 복사</button>
+          <button type="button" id="btn-clear-log" class="btn btn-small">대화 지우기</button>
         </div>
       </div>
       <textarea
-        id="log-output"
-        class="log-output"
-        rows="16"
+        id="chat-output"
+        class="chat-output"
+        rows="14"
         readonly
-        aria-label="응답 로그"
+        aria-label="대화 및 보고 내용"
       ></textarea>
     </div>
+
+    <div class="detail-log-section" role="presentation">
+      <div class="detail-log-bar" role="presentation">
+        <button
+          type="button"
+          id="btn-detail-toggle"
+          class="btn btn-secondary"
+          aria-expanded="false"
+          aria-controls="detail-log-panel"
+        >작업 상세 로그 보기</button>
+      </div>
+
+      <div id="detail-log-panel" class="panel panel-detail" hidden>
+        <div class="log-header" role="presentation">
+          <h2 id="detail-log-title" class="section-heading" tabindex="-1">작업 상세 로그</h2>
+          <div class="log-controls" role="presentation">
+            <button type="button" id="btn-copy-detail" class="btn btn-small">상세 로그 복사</button>
+          </div>
+        </div>
+        <textarea
+          id="detail-log-output"
+          class="log-output"
+          rows="10"
+          readonly
+          aria-label="작업 상세 로그"
+        ></textarea>
+        <div class="panel-footer" role="presentation">
+          <button type="button" id="btn-detail-close" class="btn btn-small">상세 로그 닫기</button>
+        </div>
+      </div>
+    </div>
+
+    <footer class="bottom-bar" role="presentation">
+      <button type="button" id="btn-shutdown" class="btn btn-danger">프로그램 종료</button>
+    </footer>
   </main>
 
   <p id="live-announcer" class="sr-only" aria-live="polite" aria-atomic="true"></p>

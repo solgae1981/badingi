@@ -21,7 +21,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "workdir": _BASE_DIR,
     "recent_workdirs": [],
     "mode": "gemini",
-    "resume_session": False,
+    "resume_session": True,
     "permission_mode": "auto",
     "announce_lines": True,
     "sound_enabled": True,

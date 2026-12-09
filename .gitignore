@@ -12,3 +12,4 @@ backup/
 # macOS specific files (excluded when syncing to Windows)
 .DS_Store
 바딩이.app/
+관련 문서들/

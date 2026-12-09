@@ -105,10 +105,22 @@ def _format_display_path(path_str: str, workdir: str) -> str:
 
 
 def _build_tool_detail(tool_call: Dict[str, Any], workdir: str = "") -> str:
-    """권한 승인 화면에서 사용자가 판단할 수 있도록 상세 내용(명령어, 파일 내용 일부)을 구성합니다."""
+    """권한 승인·선택 응답 화면에서 사용자가 판단할 수 있도록 상세 내용(질문, 명령어, 파일 내용 일부)을 구성합니다."""
     lines: List[str] = []
     args = tool_call.get("args") or tool_call.get("rawInput") or {}
     if isinstance(args, dict):
+        question_val = args.get("question") or args.get("Question") or args.get("prompt")
+        if isinstance(question_val, str) and question_val.strip():
+            lines.append(f"질문: {question_val.strip()}")
+        questions_list = args.get("questions")
+        if isinstance(questions_list, list):
+            for idx, item in enumerate(questions_list, start=1):
+                if isinstance(item, dict):
+                    q_text = str(item.get("question") or item.get("text") or "").strip()
+                    if q_text:
+                        lines.append(f"질문 {idx}: {q_text}")
+                elif isinstance(item, str) and item.strip():
+                    lines.append(f"질문 {idx}: {item.strip()}")
         cmd_val = args.get("CommandLine") or args.get("command") or args.get("cmd")
         if isinstance(cmd_val, str) and cmd_val.strip():
             lines.append(f"실행 명령: {cmd_val.strip()}")
@@ -210,7 +222,7 @@ class AcpSessionManager:
         if platform.system() == "Windows":
             lower = agent_path.lower()
             if lower.endswith(".cmd") or lower.endswith(".bat"):
-                return ["cmd.exe", "/d", "/s", "/c", f'"{agent_path}" acp']
+                return ["cmd.exe", "/d", "/c", agent_path, "acp"]
         return [agent_path, "acp"]
 
     def ensure_started(self, agent_path: str, workdir: str) -> None:

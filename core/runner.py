@@ -777,11 +777,30 @@ class CommandRunner:
             return
 
         if "긴작업" in prompt:
-            raw_lines = [
-                ("system", "detail", f"[진행] 긴 작업 내부 단계 {i}/15 처리 중")
-                for i in range(1, 16)
-            ] + [("assistant", "chat", "긴 작업 테스트가 모두 완료되었습니다.")]
-            self._stream_demo_lines(raw_lines, exit_code=0, mode="demo", delay=0.7)
+            total_steps = 15
+            delay = 0.7
+            for i in range(1, total_steps + 1):
+                if self._stop_event.is_set():
+                    self._emit_line("system", "사용자 요청으로 작업을 중단했습니다.", channel="detail")
+                    self._set_status("stopped", "실행이 중단되었습니다.")
+                    return
+                pct = int(round((i / total_steps) * 100))
+                rem_sec = max(1, int(round((total_steps - i) * delay)))
+                eta_text = f"약 {rem_sec}초 남음" if i < total_steps else "곧 완료"
+                self._set_status(
+                    "running",
+                    f"긴 작업 테스트: 전체 {total_steps}단계 중 {i}단계 진행 중 ({pct}% · {eta_text})",
+                )
+                self._emit_line("system", f"[진행] 긴 작업 내부 단계 {i}/{total_steps} 처리 중 ({pct}%)", channel="detail")
+                steps = max(1, int(delay / 0.05))
+                for _ in range(steps):
+                    if self._stop_event.is_set():
+                        self._emit_line("system", "사용자 요청으로 작업을 중단했습니다.", channel="detail")
+                        self._set_status("stopped", "실행이 중단되었습니다.")
+                        return
+                    time.sleep(0.05)
+            self._emit_line("assistant", "긴 작업 테스트가 모두 완료되었습니다.", channel="chat")
+            self._set_status("done", "작업이 완료되었습니다.")
             return
 
         att_note = (
@@ -902,6 +921,7 @@ class CommandRunner:
         edited_seen: set[str] = set()
         thought_announced = {"done": False}
         permission_denied = {"value": False}
+        tool_step_counter = {"count": 0}
         collected_errors: List[str] = []
 
         def _record_edited_file(path: Optional[str]) -> None:
@@ -991,8 +1011,14 @@ class CommandRunner:
                     tool_states[call_id] = status
 
                 if status == "in_progress":
+                    tool_step_counter["count"] += 1
+                    step_no = tool_step_counter["count"]
                     self._emit_line("system", f"[진행] {label}")
-                    step_msg = f"{status_prefix} {tool_name}" if status_prefix else f"작업 진행 중: {tool_name}"
+                    step_msg = (
+                        f"{status_prefix} {tool_name} ({step_no}번째 단계)"
+                        if status_prefix
+                        else f"작업 진행 중: {tool_name} ({step_no}번째 단계)"
+                    )
                     self._set_status("running", step_msg)
                 elif status == "completed":
                     completed_path = edited_path or (
@@ -1342,10 +1368,11 @@ class CommandRunner:
                     channel="detail",
                 )
 
-            status_prefix = f"자동 점검·수정 중 ({attempt}/{max_retries}회):"
+            verify_pct = int(round((attempt / max_retries) * 100))
+            status_prefix = f"자동 점검·수정 중 ({attempt}/{max_retries}회 · {verify_pct}%):"
             self._set_status(
                 "running",
-                f"코딩 작업의 충돌과 로직 오류를 자동 테스트 점검하는 중입니다. ({attempt}/{max_retries}회)",
+                f"전체 {max_retries}회 중 {attempt}회차 자동 테스트 점검 진행 중 ({verify_pct}%)",
             )
 
             verify_res = self._execute_acp_turn(
@@ -1612,9 +1639,10 @@ class CommandRunner:
                     channel="chat",
                 )
 
+            verify_pct = int(round((attempt / max_retries) * 100))
             self._set_status(
                 "running",
-                f"코딩 작업의 충돌과 로직 오류를 자동 테스트 점검하는 중입니다. ({attempt}/{max_retries}회)",
+                f"전체 {max_retries}회 중 {attempt}회차 자동 테스트 점검 진행 중 ({verify_pct}%)",
             )
 
             verify_res = self._run_oneshot_turn(

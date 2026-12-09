@@ -65,6 +65,8 @@
     btnRun: document.getElementById("btn-run"),
     btnStop: document.getElementById("btn-stop"),
     statusMessage: document.getElementById("status-message"),
+    statusElapsed: document.getElementById("status-elapsed"),
+    statusProgressNote: document.getElementById("status-progress-note"),
     interactionPanel: document.getElementById("interaction-panel"),
     interactionTitle: document.getElementById("interaction-title"),
     interactionSummary: document.getElementById("interaction-summary"),
@@ -95,10 +97,18 @@
   };
 
   const WORKING_SOUND_INTERVAL_MS = 3000;
+  const PROGRESS_CHECKIN_SEC = 30;
+  const STALL_WARN_FIRST_SEC = 60;
+  const STALL_WARN_REPEAT_SEC = 60;
 
   let eventSource = null;
   let heartbeatTimer = null;
   let workingSoundTimer = null;
+  let progressTimer = null;
+  let taskStartedAt = 0;
+  let lastActivityAt = 0;
+  let lastMilestoneSec = 0;
+  let lastStallAlertSec = 0;
   let audioCtx = null;
   let activeSoundAudio = null;
   let activeSoundKind = null;
@@ -532,6 +542,109 @@
     return addedCount;
   }
 
+  function formatElapsedKorean(totalSeconds) {
+    const sec = Math.max(0, Math.floor(totalSeconds));
+    if (sec < 60) {
+      return `경과 ${sec}초`;
+    }
+    const mins = Math.floor(sec / 60);
+    const rem = sec % 60;
+    return rem > 0 ? `경과 ${mins}분 ${rem}초` : `경과 ${mins}분`;
+  }
+
+  function markTaskActivity() {
+    lastActivityAt = Date.now();
+    lastStallAlertSec = 0;
+    if (els.statusProgressNote && els.statusProgressNote.classList.contains("is-warning")) {
+      els.statusProgressNote.textContent = "";
+      els.statusProgressNote.classList.remove("is-warning");
+      els.statusProgressNote.hidden = true;
+    }
+  }
+
+  function stopProgressMonitor() {
+    if (progressTimer) {
+      window.clearInterval(progressTimer);
+      progressTimer = null;
+    }
+    taskStartedAt = 0;
+    lastActivityAt = 0;
+    lastMilestoneSec = 0;
+    lastStallAlertSec = 0;
+    if (els.statusElapsed) {
+      els.statusElapsed.textContent = "";
+      els.statusElapsed.hidden = true;
+    }
+    if (els.statusProgressNote) {
+      els.statusProgressNote.textContent = "";
+      els.statusProgressNote.classList.remove("is-warning");
+      els.statusProgressNote.hidden = true;
+    }
+  }
+
+  function startProgressMonitor() {
+    const now = Date.now();
+    if (!taskStartedAt) {
+      taskStartedAt = now;
+      lastMilestoneSec = 0;
+      lastStallAlertSec = 0;
+    }
+    if (!lastActivityAt) {
+      lastActivityAt = now;
+    }
+    if (els.statusElapsed) {
+      els.statusElapsed.textContent = formatElapsedKorean((now - taskStartedAt) / 1000);
+      els.statusElapsed.hidden = false;
+    }
+    if (progressTimer) return;
+    progressTimer = window.setInterval(() => {
+      if (isShuttingDown || !(isRunning || isSetupRunning || isUpdating)) {
+        stopProgressMonitor();
+        return;
+      }
+      const cur = Date.now();
+      const elapsedSec = Math.floor((cur - taskStartedAt) / 1000);
+      const silentSec = Math.floor((cur - lastActivityAt) / 1000);
+      if (els.statusElapsed) {
+        els.statusElapsed.textContent = formatElapsedKorean(elapsedSec);
+        els.statusElapsed.hidden = false;
+      }
+
+      if (lastRunnerState === "waiting_input") {
+        return;
+      }
+
+      if (silentSec >= STALL_WARN_FIRST_SEC) {
+        const warnText =
+          `${silentSec}초 동안 새 출력이 없습니다. 별도 로그인 창이 열려 있거나 입력 대기 중일 수 있으니 확인하거나 '실행 중단' 버튼을 눌러 주세요.`;
+        if (els.statusProgressNote) {
+          els.statusProgressNote.textContent = warnText;
+          els.statusProgressNote.classList.add("is-warning");
+          els.statusProgressNote.hidden = false;
+        }
+        if (lastStallAlertSec === 0 || (silentSec - lastStallAlertSec) >= STALL_WARN_REPEAT_SEC) {
+          lastStallAlertSec = silentSec;
+          playStatusSound("attention");
+          announceOnce(warnText);
+        }
+      } else if (
+        elapsedSec >= PROGRESS_CHECKIN_SEC &&
+        (elapsedSec - lastMilestoneSec) >= PROGRESS_CHECKIN_SEC
+      ) {
+        lastMilestoneSec = elapsedSec;
+        announceOnce(`작업이 계속 진행 중입니다. ${formatElapsedKorean(elapsedSec)}.`);
+      }
+    }, 1000);
+  }
+
+  function syncProgressMonitor() {
+    if (isRunning || isSetupRunning || isUpdating) {
+      startProgressMonitor();
+    } else {
+      stopProgressMonitor();
+    }
+  }
+
   function updateStatus(state, message) {
     isRunning = state === "running" || state === "waiting_input";
     if (state !== "running" && !isSetupRunning && !isUpdating) {
@@ -555,6 +668,7 @@
     }
     syncSetupActionButtons();
     syncUpdateButtons();
+    syncProgressMonitor();
   }
 
   function syncSetupActionButtons() {
@@ -964,6 +1078,7 @@
       els.btnResetSession.disabled = isRunning || isSetupRunning || isShuttingDown;
     }
     syncSetupActionButtons();
+    syncProgressMonitor();
 
     if (nextState === "running") {
       if (prevState !== "running") {
@@ -1038,6 +1153,7 @@
     }
     syncSetupActionButtons();
     syncUpdateButtons();
+    syncProgressMonitor();
 
     if (isUpdating) {
       if (prevState !== "updating" && prevState !== "checking") {
@@ -1164,6 +1280,16 @@
     eventSource.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data);
+        if (
+          msg.type === "line" ||
+          msg.type === "status" ||
+          msg.type === "interaction" ||
+          msg.type === "setup_line" ||
+          msg.type === "setup_status" ||
+          msg.type === "update_status"
+        ) {
+          markTaskActivity();
+        }
         if (msg.type === "line") {
           appendLogEntry(msg, true);
         } else if (msg.type === "status") {
@@ -1545,6 +1671,7 @@
     if (isShuttingDown) return;
     isShuttingDown = true;
     closingSent = true;
+    stopProgressMonitor();
     stopWorkingSoundLoop();
     stopActiveSoundAudio();
     if (heartbeatTimer) {

@@ -429,11 +429,11 @@ class SetupManager:
 
             exit_code = 0
             if action_id == "install_python":
-                self._set_state("running", "Python 3를 자동으로 설치하고 있습니다. 잠시 기다려 주세요.")
+                self._set_state("running", "전체 3단계 중 1단계 진행 중 (33%): Python 3를 자동으로 설치하고 있습니다.")
                 exit_code = self._run_winget_install("Python.Python.3.12", "Python 3.12 설치")
 
             elif action_id == "fix_ps_policy":
-                self._set_state("running", "파워쉘 현재 사용자 실행 정책을 RemoteSigned로 설정하고 있습니다.")
+                self._set_state("running", "전체 3단계 중 1단계 진행 중 (33%): 파워쉘 실행 정책을 RemoteSigned로 설정하고 있습니다.")
                 ps_exe = shutil.which("powershell") or shutil.which("pwsh") or "powershell.exe"
                 exit_code = self._run_command(
                     [
@@ -449,11 +449,11 @@ class SetupManager:
                 )
 
             elif action_id == "install_nodejs":
-                self._set_state("running", "Node.js LTS 버전을 자동으로 설치하고 있습니다. 잠시 기다려 주세요.")
+                self._set_state("running", "전체 3단계 중 1단계 진행 중 (33%): Node.js LTS 버전을 자동으로 설치하고 있습니다.")
                 exit_code = self._run_winget_install("OpenJS.NodeJS.LTS", "Node.js LTS 설치")
 
             elif action_id == "install_git":
-                self._set_state("running", "Git을 자동으로 설치하고 있습니다. 잠시 기다려 주세요.")
+                self._set_state("running", "전체 3단계 중 1단계 진행 중 (33%): Git을 자동으로 설치하고 있습니다.")
                 exit_code = self._run_winget_install("Git.Git", "Git 설치")
 
             elif action_id == "install_gemini_cli":
@@ -461,7 +461,7 @@ class SetupManager:
                 _, npm_path = detect_node_npm()
                 if not npm_path:
                     self._emit_line("system", "[사전 설치] Node.js(npm)가 없어 먼저 Node.js LTS를 설치합니다.")
-                    self._set_state("running", "제미나이 CLI 설치를 위해 Node.js를 먼저 설치하고 있습니다.")
+                    self._set_state("running", "전체 4단계 중 1단계 진행 중 (25%): Node.js LTS를 먼저 설치하고 있습니다.")
                     node_code = self._run_winget_install("OpenJS.NodeJS.LTS", "Node.js LTS 설치")
                     if self._stop_event.is_set():
                         fresh_env = check_environment(workdir)
@@ -482,7 +482,7 @@ class SetupManager:
                     self._set_state("error", "npm 경로를 인식하지 못했습니다.", fresh_env)
                     return
 
-                self._set_state("running", "공식 제미나이 CLI(@google/gemini-cli)를 설치하고 있습니다.")
+                self._set_state("running", "전체 3단계 중 2단계 진행 중 (67%): 공식 제미나이 CLI(@google/gemini-cli)를 설치하고 있습니다.")
                 if platform.system() == "Windows" and npm_path.lower().endswith((".cmd", ".bat")):
                     npm_cmd = ["cmd.exe", "/d", "/c", npm_path, "install", "-g", "@google/gemini-cli"]
                 else:
@@ -497,6 +497,7 @@ class SetupManager:
                 return
 
             # 설치 완료 후 PATH 즉시 재읽기 및 환경 자동 재점검
+            self._set_state("running", "마무리 단계 진행 중 (90%): 새로 설치된 도구 경로(PATH)를 반영하고 환경을 재점검하는 중입니다.")
             path_updated = refresh_windows_path()
             if path_updated:
                 self._emit_line("system", "[완료] 새로 설치된 도구 경로(PATH)를 재부팅 없이 자동 반영했습니다.")

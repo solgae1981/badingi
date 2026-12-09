@@ -125,6 +125,16 @@ def get_local_version_info(base_dir: str) -> Dict[str, str]:
     }
 
 
+def _format_eta_korean(remaining_seconds: float) -> str:
+    sec = max(1, int(round(remaining_seconds)))
+    if sec < 60:
+        return f"약 {sec}초 남음"
+    mins, rem = divmod(sec, 60)
+    if rem >= 15:
+        return f"약 {mins}분 {rem}초 남음"
+    return f"약 {mins}분 남음"
+
+
 def _http_get_bytes(url: str, timeout: float = 12.0) -> bytes:
     req = urllib.request.Request(
         url,
@@ -136,6 +146,55 @@ def _http_get_bytes(url: str, timeout: float = 12.0) -> bytes:
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return resp.read()
+
+
+def _http_get_bytes_with_progress(
+    url: str,
+    timeout: float = 60.0,
+    on_progress: Optional[Callable[[str], None]] = None,
+) -> bytes:
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "Badingi-Updater/1.0",
+            "Accept": "application/octet-stream, */*",
+        },
+        method="GET",
+    )
+    started = time.monotonic()
+    chunks: List[bytes] = []
+    downloaded = 0
+    last_reported = 0.0
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        total_hdr = resp.headers.get("Content-Length")
+        try:
+            total_bytes = int(total_hdr) if total_hdr else 0
+        except (TypeError, ValueError):
+            total_bytes = 0
+
+        while True:
+            chunk = resp.read(65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            downloaded += len(chunk)
+            now = time.monotonic()
+            if on_progress and (now - last_reported >= 0.6):
+                last_reported = now
+                dl_kb = downloaded / 1024.0
+                if total_bytes > 0:
+                    pct = min(99, int(round((downloaded / total_bytes) * 100)))
+                    total_kb = total_bytes / 1024.0
+                    elapsed = max(0.1, now - started)
+                    speed = downloaded / elapsed
+                    eta = _format_eta_korean((total_bytes - downloaded) / speed) if speed > 0 else ""
+                    eta_part = f" · {eta}" if eta else ""
+                    on_progress(
+                        f"최신 파일 내려받는 중: 전체 {total_kb:.0f}KB 중 {dl_kb:.0f}KB ({pct}%{eta_part})"
+                    )
+                else:
+                    on_progress(f"최신 파일 내려받는 중: {dl_kb:.0f}KB 완료")
+    return b"".join(chunks)
 
 
 def check_for_updates(base_dir: str, timeout: float = 10.0) -> Dict[str, Any]:
@@ -332,9 +391,12 @@ def apply_update_from_zip(
                 backed_up += 1
 
         if on_progress:
-            on_progress(f"최신 파일을 적용하는 중입니다... (백업 {backed_up}개 완료)")
+            on_progress(f"최신 파일 적용 시작: 전체 {len(file_plan)}개 파일 교체 준비 (백업 {backed_up}개 완료)")
 
-        for info, rel_display, target_path in file_plan:
+        apply_started = time.monotonic()
+        total_plan = len(file_plan)
+        report_step = max(1, total_plan // 4)
+        for idx, (info, rel_display, target_path) in enumerate(file_plan, start=1):
             parent_dir = os.path.dirname(target_path)
             os.makedirs(parent_dir, exist_ok=True)
             data = zf.read(info)
@@ -343,6 +405,17 @@ def apply_update_from_zip(
                 out_fh.write(data)
             os.replace(tmp_path, target_path)
             updated_files.append(rel_display)
+            if on_progress and (idx % report_step == 0 or idx == total_plan):
+                pct = int(round((idx / total_plan) * 100))
+                elapsed = time.monotonic() - apply_started
+                eta_part = ""
+                if idx < total_plan and elapsed > 0.3:
+                    rate = idx / elapsed
+                    if rate > 0:
+                        eta_part = f" · {_format_eta_korean((total_plan - idx) / rate)}"
+                on_progress(
+                    f"최신 파일 적용 중: 전체 {total_plan}개 중 {idx}개 완료 ({pct}%{eta_part})"
+                )
 
         if remote_sha:
             stamp_path = os.path.join(real_base, RELEASE_COMMIT_FILE)
@@ -450,12 +523,16 @@ class UpdateManager:
                 self._message = "깃허브에서 최신 바딩이 파일을 내려받는 중입니다."
             self._emit_status()
 
-            zip_bytes = _http_get_bytes(GITHUB_ZIP_URL, timeout=60.0)
-
             def _progress(msg: str) -> None:
                 with self._lock:
                     self._message = msg
                 self._emit_status()
+
+            zip_bytes = _http_get_bytes_with_progress(
+                GITHUB_ZIP_URL,
+                timeout=60.0,
+                on_progress=_progress,
+            )
 
             apply_res = apply_update_from_zip(
                 zip_bytes=zip_bytes,

@@ -44,6 +44,10 @@ from .auto_verify import (
     prompt_mentions_error_fix,
     snapshot_workdir_files,
 )
+from .browser import (
+    SEPARATE_BROWSER_PROMPT_RULE,
+    apply_separate_browser_env,
+)
 from .error_buffer import (
     analyze_error_output,
     build_powershell_utf8_script,
@@ -1243,6 +1247,18 @@ class CommandRunner:
                 )
                 initial_prompt = attach_past_logs_to_prompt(prompt, past_logs)
 
+        acp_info = self._acp.get_session_info()
+        is_new_acp_session = (
+            (not resume_session)
+            or (not acp_info.get("has_session"))
+            or (
+                os.path.normcase(os.path.abspath(str(acp_info.get("workdir") or "")))
+                != os.path.normcase(os.path.abspath(workdir))
+            )
+        )
+        if is_new_acp_session and SEPARATE_BROWSER_PROMPT_RULE not in initial_prompt:
+            initial_prompt = f"{SEPARATE_BROWSER_PROMPT_RULE}\n\n{initial_prompt}"
+
         first_res = self._execute_acp_turn(
             agent_path=agent_path,
             prompt=initial_prompt,
@@ -1490,6 +1506,7 @@ class CommandRunner:
         env["FORCE_COLOR"] = "0"
         env["TERM"] = "dumb"
         env["CI"] = "1"
+        apply_separate_browser_env(env)
 
         perm_flags = build_permission_flags(agent_kind, permission_mode)
 
@@ -1565,6 +1582,9 @@ class CommandRunner:
                     channel="detail",
                 )
                 initial_prompt = attach_past_logs_to_prompt(prompt, past_logs)
+
+        if (not resume_session) and SEPARATE_BROWSER_PROMPT_RULE not in initial_prompt:
+            initial_prompt = f"{SEPARATE_BROWSER_PROMPT_RULE}\n\n{initial_prompt}"
 
         before_snap = snapshot_workdir_files(workdir) if auto_verify else {}
         first_res = self._run_oneshot_turn(
@@ -1743,6 +1763,7 @@ class CommandRunner:
         env["NO_COLOR"] = "1"
         env["FORCE_COLOR"] = "0"
         env["TERM"] = "dumb"
+        apply_separate_browser_env(env)
 
         if platform.system() == "Windows":
             ps_exe = shutil.which("pwsh") or shutil.which("powershell") or "powershell.exe"

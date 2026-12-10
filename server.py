@@ -39,8 +39,11 @@ from core import (
     UpdateManager,
     check_environment,
     get_sound_catalog,
+    is_valid_http_url,
     log_exception,
     normalize_auto_verify_retries,
+    open_badingi_window,
+    open_external_window,
     refresh_windows_path,
     resolve_allowed_sound_path,
 )
@@ -608,6 +611,19 @@ class BadingiRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": True})
                 return
 
+            if path == "/api/open-url":
+                target_url = str(body.get("url") or "").strip()
+                if not is_valid_http_url(target_url):
+                    self._send_json(
+                        {"ok": False, "error": "유효한 http 또는 https 주소만 별도 창으로 열 수 있습니다."},
+                        status=HTTPStatus.BAD_REQUEST,
+                    )
+                    return
+                result = open_external_window(target_url)
+                status = HTTPStatus.OK if result.get("ok") else HTTPStatus.INTERNAL_SERVER_ERROR
+                self._send_json(result, status=status)
+                return
+
             if path == "/api/setup/run":
                 if runner.is_running():
                     self._send_json(
@@ -682,7 +698,7 @@ def main() -> None:
 
     if _is_already_running():
         if open_browser:
-            webbrowser.open(url)
+            open_badingi_window(url)
         return
 
     monitor_thread = threading.Thread(target=_monitor_auto_shutdown, daemon=True)
@@ -695,11 +711,11 @@ def main() -> None:
     except OSError as exc:
         log_exception(f"포트 {PORT} 바인딩 실패", exc)
         if _is_already_running() and open_browser:
-            webbrowser.open(url)
+            open_badingi_window(url)
         sys.exit(1)
 
     if open_browser:
-        threading.Timer(0.4, lambda: webbrowser.open(url)).start()
+        threading.Timer(0.4, lambda: open_badingi_window(url)).start()
 
     try:
         server.serve_forever()

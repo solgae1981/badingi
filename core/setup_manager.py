@@ -17,6 +17,7 @@ import threading
 import time
 from typing import Any, Callable, Dict, List, Optional
 
+from .browser import apply_separate_browser_env
 from .error_buffer import (
     check_environment,
     detect_agent_cli,
@@ -253,6 +254,7 @@ class SetupManager:
         env["PYTHONIOENCODING"] = "utf-8"
         env["NO_COLOR"] = "1"
         env["FORCE_COLOR"] = "0"
+        apply_separate_browser_env(env)
 
         popen_kwargs: Dict[str, Any] = {
             "env": env,
@@ -372,8 +374,10 @@ class SetupManager:
                 f"& '{escaped}'"
             )
             creationflags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
+            login_env = apply_separate_browser_env(os.environ.copy())
             subprocess.Popen(
                 [ps_exe, "-NoLogo", "-NoProfile", "-NoExit", "-Command", ps_script],
+                env=login_env,
                 creationflags=creationflags,
             )
             return True

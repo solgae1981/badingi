@@ -2083,7 +2083,11 @@
     els.btnResetSession.addEventListener("click", handleResetSession);
     if (els.btnOpenSounds) {
       els.btnOpenSounds.addEventListener("click", () => {
-        const win = window.open("/sounds", "badingi-sounds");
+        const win = window.open(
+          "/sounds",
+          "badingi-sounds",
+          "popup=yes,width=880,height=780,resizable=yes,scrollbars=yes"
+        );
         if (!win) {
           window.location.href = "/sounds";
         }

@@ -19,6 +19,7 @@ import threading
 import time
 from typing import Any, Callable, Dict, List, Optional
 
+from .browser import apply_separate_browser_env
 from .logger import log_exception
 
 # 도구 이름의 쉬운 한국어 표기
@@ -306,6 +307,7 @@ class AcpSessionManager:
         env["PYTHONIOENCODING"] = "utf-8"
         env["NO_COLOR"] = "1"
         env["FORCE_COLOR"] = "0"
+        apply_separate_browser_env(env)
 
         cmd = self._build_acp_cmd(agent_path)
         popen_kwargs: Dict[str, Any] = {

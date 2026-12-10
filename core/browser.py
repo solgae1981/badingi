@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import platform
 import shlex
@@ -19,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import urllib.parse
+import urllib.request
 import webbrowser
 from typing import Any, Dict, List, Optional
 
@@ -51,6 +53,8 @@ FIREFOX_EXES = {
     "firefox.exe",
     "firefox",
 }
+
+DEFAULT_SERVER_ORIGIN = "http://127.0.0.1:5070"
 
 SEPARATE_BROWSER_PROMPT_RULE = (
     "[바딩이 필수 환경 규칙] 작업 중 외부 웹브라우저(로그인·인증·안내 페이지 등)를 열어야 할 때는 "
@@ -340,6 +344,7 @@ def apply_separate_browser_env(env: Optional[Dict[str, str]] = None) -> Dict[str
     """
     target = env if env is not None else os.environ.copy()
     target["BADINGI_SEPARATE_BROWSER_WINDOW"] = "1"
+    target.setdefault("BADINGI_SERVER_URL", DEFAULT_SERVER_ORIGIN)
     wrapper = get_browser_wrapper_path()
     if wrapper:
         target["BADINGI_BROWSER_HELPER"] = wrapper
@@ -348,11 +353,45 @@ def apply_separate_browser_env(env: Optional[Dict[str, str]] = None) -> Dict[str
     return target
 
 
+def _request_badingi_server_open_external(
+    url: str,
+    timeout: float = 2.5,
+) -> Optional[Dict[str, Any]]:
+    """
+    에이전트 하위 프로세스가 격리된 가상 데스크톱(예: exebox)에서 실행되더라도
+    사용자의 실제 바탕화면에서 실행 중인 바딩이 로컬 서버(/api/open-url)에 위임해
+    외부 브라우저 별도 창이 사용자 눈에 확실히 열리도록 요청합니다.
+    """
+    if not is_valid_http_url(url):
+        return None
+    origin = (os.environ.get("BADINGI_SERVER_URL") or DEFAULT_SERVER_ORIGIN).strip().rstrip("/")
+    if not origin.startswith(("http://127.0.0.1", "http://localhost")):
+        return None
+    endpoint = f"{origin}/api/open-url"
+    try:
+        payload = json.dumps({"url": url}).encode("utf-8")
+        req = urllib.request.Request(
+            endpoint,
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            data = json.loads(raw)
+            if isinstance(data, dict) and data.get("ok"):
+                return data
+    except Exception:
+        return None
+    return None
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="바딩이 독립 창 / 외부 브라우저 별도 창 실행기")
     parser.add_argument("url", nargs="?", default="", help="열 웹 주소(http/https)")
     parser.add_argument("--app", dest="app_url", default="", help="바딩이 독립 앱 창으로 열 URL")
     parser.add_argument("--external", "--new-window", dest="ext_url", default="", help="별도 새 창으로 열 외부 URL")
+    parser.add_argument("--direct", action="store_true", help="로컬 바딩이 서버 위임을 건너뛰고 직접 실행")
     args = parser.parse_args(argv)
 
     if args.app_url:
@@ -362,6 +401,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     target_url = args.ext_url or args.url
     if not target_url:
         return 1
+    if not args.direct:
+        delegated = _request_badingi_server_open_external(target_url)
+        if delegated and delegated.get("ok"):
+            return 0
     res = open_external_window(target_url)
     return 0 if res.get("ok") else 1
 
